@@ -1,0 +1,4 @@
+[file-build]
+#command=dir
+command=build.bat
+#output=quickfix
