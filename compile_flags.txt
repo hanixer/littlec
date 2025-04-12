@@ -1,1 +1,2 @@
 -IC:\Program Files\LLVM\include
+-xc++

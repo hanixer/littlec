@@ -3,6 +3,6 @@ int add(int a, int b) {
 }
 
 int main() {
-	return 32;
+	return -32489;
 }
 

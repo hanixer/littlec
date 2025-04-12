@@ -2,6 +2,7 @@
 #define MEMORY_H
 
 #include <string.h>
+#include <Windows.h>
 #include "typedefs.h"
 
 typedef struct Arena Arena;
@@ -43,6 +44,38 @@ TemproraryMemory BeginTemporaryMemory(Arena* arena) {
 
 void EndTemporaryMemory(TemproraryMemory temp) {
 	temp.arena->used = temp.saved;
+}
+
+void copyString(char* source, char* destination, u64 count) {
+	for (u64 i = 0; i < count; i++) {
+		*destination = *source;
+		source++;
+		destination++;
+	}
+	*destination = 0;
+}
+
+bool fileExists(char* fileName) {
+	DWORD attrs = GetFileAttributesA(fileName);
+	bool result = (attrs != INVALID_FILE_ATTRIBUTES);
+	return result;
+}
+
+void concatenate(char* string1, char* string2, char* dest) {
+	u64 length1 = strlen(string1);
+	u64 length2 = strlen(string2);
+	copyString(string1, dest, length1);
+	copyString(string2, dest + length1, length2);
+	dest[length1 + length2] = 0;
+}
+
+char* concatenate(Arena* arena, char* a, char* b) {
+	u64 lengthA = strlen(a);
+	u64 lengthB = strlen(b);
+	char* result = ArenaPushArrayZero(arena, char, lengthA + lengthB + 1);
+	copyString(a, result, lengthA);
+	copyString(b, result + lengthA, lengthB);
+	return result;
 }
 
 #endif

@@ -12,6 +12,8 @@ CXTranslationUnit unit;
 
 struct VisitData {
 	int returnCode;
+	bool isNegate;
+	FILE* out;
 };
 
 CXChildVisitResult visitNode(
@@ -25,44 +27,27 @@ CXChildVisitResult visitNode(
 		CXToken* token = clang_getToken(unit, loc);
 		CXString tokenString = clang_getTokenSpelling(unit, *token);
 		data->returnCode = atoi(clang_getCString(tokenString));
+		if (clang_getCursorKind(parent) == CXCursor_UnaryOperator) {
+			CXSourceLocation loc = clang_getCursorLocation(parent);
+			CXToken* token = clang_getToken(unit, loc);
+			CXString tokenString = clang_getTokenSpelling(unit, *token);
+			if (strcmp(clang_getCString(tokenString), "-") == 0) {
+				data->isNegate = true;
+				fprintf(data->out, "\txor\teax, eax\n");
+				fprintf(data->out, "\tsub\teax, %d\n", data->returnCode);
+			}
+			clang_disposeString(tokenString);
+			clang_disposeTokens(unit, token, 1);
+		}
+		if (!data->isNegate) {
+			fprintf(data->out, "\tmov\teax, %d\n", data->returnCode);
+		}
 		clang_disposeString(tokenString);
 		clang_disposeTokens(unit, token, 1);
 		return CXChildVisit_Break;
 	}
 
 	return CXChildVisit_Recurse;
-}
-
-void copyString(char* source, char* destination, u64 count) {
-	for (u64 i = 0; i < count; i++) {
-		*destination = *source;
-		source++;
-		destination++;
-	}
-	*destination = 0;
-}
-
-bool fileExists(char* fileName) {
-	DWORD attrs = GetFileAttributesA(fileName);
-	bool result = (attrs != INVALID_FILE_ATTRIBUTES);
-	return result;
-}
-
-void concatenate(char* string1, char* string2, char* dest) {
-	u64 length1 = strlen(string1);
-	u64 length2 = strlen(string2);
-	copyString(string1, dest, length1);
-	copyString(string2, dest + length1, length2);
-	dest[length1 + length2] = 0;
-}
-
-char* concatenate(Arena* arena, char* a, char* b) {
-	u64 lengthA = strlen(a);
-	u64 lengthB = strlen(b);
-	char* result = ArenaPushArrayZero(arena, char, lengthA + lengthB + 1);
-	copyString(a, result, lengthA);
-	copyString(b, result + lengthA, lengthB);
-	return result;
 }
 
 void findAndExecuteClang(Arena* arena) {
@@ -107,6 +92,7 @@ void findAndExecuteClang(Arena* arena) {
 
 				if (r) {
 					printf("Process ID: %lu\n", procInfo.dwProcessId);
+					WaitForSingleObject(procInfo.hProcess, 100000);
 				} else {
 					printf("Failed to create a process %lu\n", GetLastError());
 				}
@@ -128,14 +114,6 @@ int main(int argc, char** argv) {
 		NULL, 0,
 		CXTranslationUnit_None);
 
-	CXCursor cursor = clang_getTranslationUnitCursor(unit);
-	VisitData data = {};
-	clang_visitChildren(cursor, visitNode, &data);
-
-	printf("Return is %d\n", data.returnCode);
-
-	clang_disposeTranslationUnit(unit);
-
 	FILE* out = fopen("build/out.s", "w");
 	fprintf(out, "\t.text\n");
 	fprintf(out, "\t.intel_syntax noprefix\n");
@@ -144,13 +122,28 @@ int main(int argc, char** argv) {
 	fprintf(out, "main:\n");
 	fprintf(out, "\tpush\trax\n");
 	fprintf(out, "\tmov\tdword ptr [rsp + 4], 0\n");
-	fprintf(out, "\tmov\teax, %d\n", data.returnCode);
+
+	CXCursor cursor = clang_getTranslationUnitCursor(unit);
+	VisitData data = {};
+	data.isNegate = false;
+	data.out = out;
+	clang_visitChildren(cursor, visitNode, &data);
+
+	printf("Return is %d\n", data.returnCode);
+	printf("NEGATE IS %d\n", data.isNegate);
+
+	clang_disposeTranslationUnit(unit);
+
+	if (data.isNegate) {
+		//fprintf(out, "\tneg\teax, %d\n", data.returnCode);
+	}
 	fprintf(out, "\tpop\trcx\n");
 	fprintf(out, "\tret\n");
 	fprintf(out, "\n");
 	fclose(out);
 
 	Arena arena = CreateArena(1 * 1024 * 1024);
+
 	findAndExecuteClang(&arena);
 
 	return 0;
