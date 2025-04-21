@@ -5,26 +5,24 @@
 #include <Windows.h>
 #include "typedefs.h"
 
-typedef struct Arena Arena;
 struct Arena {
 	u8* base;
 	u64 used;
 };
 
-typedef struct TemproraryMemory TemproraryMemory;
 struct TemproraryMemory {
 	Arena* arena;
 	u64 saved;
 };
 
-u8* ArenaPushZero_(Arena* arena, u64 count) {
+u8* arenaPushZero_(Arena* arena, u64 count) {
 	u8* result = arena->base + arena->used;
 	arena->used += count;
 	memset(result, 0, count);
 	return result;
 }
 
-Arena CreateArena(u64 size) {
+Arena createArena(u64 size) {
 	Arena result = {
 		(u8*)malloc(size),
 		0
@@ -32,9 +30,10 @@ Arena CreateArena(u64 size) {
 	return result;
 }
 
-#define ArenaPushArrayZero(arena, T, count) (T*)ArenaPushZero_(arena, sizeof(T) * (count))
+#define arenaPushArrayZero(arena, T, count) (T*)arenaPushZero_(arena, sizeof(T) * (count))
+#define arenaPushStructZero(arena, T) (T*)arenaPushZero_(arena, sizeof(T))
 
-TemproraryMemory BeginTemporaryMemory(Arena* arena) {
+TemproraryMemory beginTemporaryMemory(Arena* arena) {
 	TemproraryMemory result = {
 		arena,
 		arena->used,
@@ -42,7 +41,7 @@ TemproraryMemory BeginTemporaryMemory(Arena* arena) {
 	return result;
 }
 
-void EndTemporaryMemory(TemproraryMemory temp) {
+void endTemporaryMemory(TemproraryMemory temp) {
 	temp.arena->used = temp.saved;
 }
 
@@ -72,7 +71,7 @@ void concatenate(char* string1, char* string2, char* dest) {
 char* concatenate(Arena* arena, char* a, char* b) {
 	u64 lengthA = strlen(a);
 	u64 lengthB = strlen(b);
-	char* result = ArenaPushArrayZero(arena, char, lengthA + lengthB + 1);
+	char* result = arenaPushArrayZero(arena, char, lengthA + lengthB + 1);
 	copyString(a, result, lengthA);
 	copyString(b, result + lengthA, lengthB);
 	return result;
