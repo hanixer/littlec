@@ -1,6 +1,8 @@
 #ifndef MEMORY_H
 #define MEMORY_H
 
+#include <cstdio>
+#include <stdarg.h>
 #include <string.h>
 #include <Windows.h>
 #include "typedefs.h"
@@ -45,7 +47,7 @@ void endTemporaryMemory(TemproraryMemory temp) {
 	temp.arena->used = temp.saved;
 }
 
-void copyString(char* source, char* destination, u64 count) {
+void copyString(const char* source, char* destination, u64 count) {
 	for (u64 i = 0; i < count; i++) {
 		*destination = *source;
 		source++;
@@ -74,6 +76,21 @@ char* concatenate(Arena* arena, char* a, char* b) {
 	char* result = arenaPushArrayZero(arena, char, lengthA + lengthB + 1);
 	copyString(a, result, lengthA);
 	copyString(b, result + lengthA, lengthB);
+	return result;
+}
+
+char* formatString(Arena* arena, const char* fmt, ...) {
+	va_list args;
+
+	va_start(args, fmt);
+	int length = vsnprintf(NULL, 0, fmt, args) + 1;
+	char* result = arenaPushArrayZero(arena, char, length);
+	va_end(args);
+
+	va_start(args, fmt);
+	vsnprintf(result, length, fmt, args);
+	va_end(args);
+
 	return result;
 }
 

@@ -1,3 +1,4 @@
+#include <cstring>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,6 +10,8 @@
 #include "typedefs.h"
 #include "memory.h"
 #include "clang-c/CXString.h"
+
+#define arrayCount(a) (sizeof(a)/sizeof((a)[0]))
 
 CXTranslationUnit unit;
 
@@ -126,14 +129,14 @@ CXChildVisitResult visitNode(
 			CXString tokenString = clang_getTokenSpelling(unit, *token);
 			if (strcmp(clang_getCString(tokenString), "-") == 0) {
 				data->isNegate = true;
-				fprintf(data->out, "\txor\teax, eax\n");
-				fprintf(data->out, "\tsub\teax, %d\n", data->returnCode);
+				//fprintf(data->out, "\txor\teax, eax\n");
+				//fprintf(data->out, "\tsub\teax, %d\n", data->returnCode);
 			}
 			clang_disposeString(tokenString);
 			clang_disposeTokens(unit, token, 1);
 		}
 		if (!data->isNegate) {
-			fprintf(data->out, "\tmov\teax, %d\n", data->returnCode);
+			//fprintf(data->out, "\tmov\teax, %d\n", data->returnCode);
 		}
 		clang_disposeString(tokenString);
 		clang_disposeTokens(unit, token, 1);
@@ -170,13 +173,13 @@ CXChildVisitResult visitNode(
 	return CXChildVisit_Recurse;
 }
 
-void findAndExecuteClang(Arena* arena) {
+void findAndExecuteClang(Arena* arena, char* asmFile, char* outputFile) {
 	DWORD size = GetEnvironmentVariableA("PATH", NULL, 0) + 1;
 	TemproraryMemory temporary = beginTemporaryMemory(arena);
 	char* pathVar = arenaPushArrayZero(arena, char, (u64)size);
 	if (GetEnvironmentVariableA("PATH", pathVar, size)) {
 		char* possiblePath = arenaPushArrayZero(arena, char, MAX_PATH);
-		char* clangExe = "\\clang.exe";
+		const char* clangExe = "\\clang.exe";
 		u64 clangExeLen = strlen(clangExe);
 		while (true) {
 			memset(possiblePath, 0, MAX_PATH);
@@ -190,10 +193,8 @@ void findAndExecuteClang(Arena* arena) {
 			copyString(pathVar, possiblePath, offset);
 			copyString(clangExe, possiblePath + offset, clangExeLen);
 			if (fileExists(possiblePath)) {
-				printf("Possible path: %s\n", possiblePath);
-				printf("File is available!\n");
-				char* fullCmd = concatenate(arena, possiblePath, " build/out.s -o build/out.exe");
-				printf("Full command is: %s\n", fullCmd);
+				char* fullCmd = formatString(arena, "%s %s -o %s", possiblePath, asmFile, outputFile);
+				//printf("Full command is: %s\n", fullCmd);
 				STARTUPINFOA startupInfo = {};
 				startupInfo.cb = sizeof(startupInfo);
 				PROCESS_INFORMATION procInfo = {};
@@ -211,10 +212,10 @@ void findAndExecuteClang(Arena* arena) {
 				);
 
 				if (r) {
-					printf("Process ID: %lu\n", procInfo.dwProcessId);
+					//printf("Process ID: %lu\n", procInfo.dwProcessId);
 					WaitForSingleObject(procInfo.hProcess, 100000);
 				} else {
-					printf("Failed to create a process %lu\n", GetLastError());
+					//printf("Failed to create a process %lu\n", GetLastError());
 				}
 				break;
 			}
@@ -227,19 +228,26 @@ void findAndExecuteClang(Arena* arena) {
 struct VarSlot {
 	VarSlot* next;
 	Operand var;
-	int index;
+	u32 index;
 };
 
 struct VarSlots {
 	VarSlot* first;
 	VarSlot* last;
-	int slotsCount;
+	u32 slotsCount;
+	u32 slotsSpace;
 };
+
+u32 align(u32 value, u32 alignment) {
+	u32 m1 = alignment - 1;
+	u32 result = (value + m1) & ~m1;
+	return result;
+}
 
 // For, we use a linked list for var -> index mapping.
 VarSlots assignVarsToSlots(Arena* arena, FuncBody* body) {
 	VarSlots result = {};
-	int index = 0;
+	u32 index = 0;
 	for (Stmt* stmt = body->first; stmt != NULL; stmt = stmt->next) {
 		if (stmt->kind == StmtKind_Assignment) {
 			// For now, we assume that each variable
@@ -258,58 +266,124 @@ VarSlots assignVarsToSlots(Arena* arena, FuncBody* body) {
 			result.last = slot;
 		}
 	}
+	result.slotsSpace = align(result.slotsCount * 4, 8);
 	return result;
 }
 
-int getRspOffsetForVar(VarSlots varSlots, Operand var) {
-	// 1) How to map index to rsp offsets?
-	// if 4 vars.
-	// 0 -> + 12
-	// 1 -> + 8
-	// 2 -> + 4
-	// 3 -> 0
-	// 2) How to calculate amount to allocate for rsp?
+u32 getRspOffsetForVar(VarSlots varSlots, Operand var) {
 	for (VarSlot* slot = varSlots.first; slot != NULL; slot = slot->next) {
 		if (memcmp(&slot->var, &var, sizeof(Operand)) == 0) {
-			int offset = (varSlots.slotsCount - slot->index - 1) * 4;
+			u32 offset = varSlots.slotsSpace - (slot->index + 1) * 4;
 			assert(offset >= 0);
 			return offset;
 		}
 	}
 	assert(false); // Var has not been found;
-	return -1;
+	return 0;
 }
 
 void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 	TemproraryMemory temp = beginTemporaryMemory(arena);
 	VarSlots varSlots = assignVarsToSlots(arena, funcBody);
-	int slotsCount = (varSlots.last != NULL) ? 
-		(varSlots.last->index + 1) : 
-		0;
+	fprintf(out, "\tsub\trsp, %d\n", varSlots.slotsSpace);
+	for (Stmt* stmt = funcBody->first; stmt != NULL; stmt = stmt->next) {
+		if (stmt->kind == StmtKind_Assignment) {
+			u32 destOffset = getRspOffsetForVar(varSlots, stmt->dest);
+			if (stmt->operands[0].kind != OperandKind_IntLiteral ||
+			    stmt->operands[1].kind != OperandKind_IntLiteral) {
+				fprintf(out, "\tmov\teax, ");
+				if (stmt->operands[0].kind == OperandKind_IntLiteral) {
+					fprintf(out, "%d\n", stmt->operands[0].intValue);
+				} else {
+					u32 operandOffset = getRspOffsetForVar(varSlots, stmt->operands[0]);
+					fprintf(out, "dword ptr [rsp + %d]\n", operandOffset);
+				}
+				// TODO: Use correct operation!
+				fprintf(out, "\tadd\teax, ");
+				if (stmt->operands[1].kind == OperandKind_IntLiteral) {
+					fprintf(out, "%d\n", stmt->operands[1].intValue);
+				} else {
+					u32 operandOffset = getRspOffsetForVar(varSlots, stmt->operands[1]);
+					fprintf(out, "dword ptr [rsp + %d]\n", operandOffset);
+				}
+				fprintf(out, "\tmov\tdword ptr [rsp + %d], eax\n", destOffset);
+			} else {
+				fprintf(out, "\tmov\tdword ptr [rsp + %d], ", destOffset);
+				if (stmt->operands[0].kind == OperandKind_IntLiteral) {
+					fprintf(out, "%d\n", stmt->operands[0].intValue);
+				} else {
+					u32 operandOffset = getRspOffsetForVar(varSlots, stmt->operands[0]);
+					fprintf(out, "dword ptr [rsp + %d]\n", operandOffset);
+				}
+				// TODO: Use correct operation!
+				fprintf(out, "\tadd\tdword ptr [rsp + %d], ", destOffset);
+				if (stmt->operands[1].kind == OperandKind_IntLiteral) {
+					fprintf(out, "%d\n", stmt->operands[1].intValue);
+				} else {
+					u32 operandOffset = getRspOffsetForVar(varSlots, stmt->operands[1]);
+					fprintf(out, "dword ptr [rsp + %d]\n", operandOffset);
+				}
+			}
+		} else if (stmt->kind == StmtKind_Return) {
+			if (stmt->operand.kind == OperandKind_IntLiteral) {
+				fprintf(out, "\tmov\teax, %d\n", stmt->operand.intValue);
+			} else {
+				u32 operandOffset = getRspOffsetForVar(varSlots, stmt->operand);
+				fprintf(out, "\tmov\teax, dword ptr [rsp + %d]\n", operandOffset);
+			}
+		} else {
+			assert(false);
+		}
+	}
+	fprintf(out, "\tadd\trsp, %d\n", varSlots.slotsSpace);
 
 	endTemporaryMemory(temp);
 }
 
-int main(int argc, char** argv) {
-	printf("Hello all!\n");
-	CXIndex index = clang_createIndex(0, 0);
+void printUsage(char** argv) {
+	printf("Usage:\n");
+	printf("%s source.c -o output\n", argv[0]);
+}
 
-	unit = clang_parseTranslationUnit(
-		index,
-		"test/first.c", NULL, 0,
-		NULL, 0,
-		CXTranslationUnit_None);
+int main(int argc, char** argv) {
+	CXIndex index = clang_createIndex(0, 0);
 
 	Arena arena = createArena(1 * 1024 * 1024);
 
-	FILE* out = fopen("build/out.s", "w");
+	// Parse command line arguments.
+	if (argc < 4) {
+		printf("Wrong number of arguments\n");
+		printUsage(argv);
+		return 1;
+	}
+	char* sourceFile = argv[1];
+	if (strcmp(argv[2], "-o") != 0) {
+		printf("-o is missing\n");
+		printUsage(argv);
+		return 1;
+	}
+	char* outputFile = argv[3];
+
+	// Build path to asm file.
+	char* substring = strstr(outputFile, ".exe");
+	assert(substring != NULL);
+	int outputNameLength = substring - outputFile;
+	char* asmFile = (char*)arenaPushZero_(&arena, outputNameLength + 3); // .s + 0 terminate.
+	memcpy(asmFile, outputFile, outputNameLength);
+	memcpy(asmFile + outputNameLength, ".s", 3);
+
+	unit = clang_parseTranslationUnit(
+		index,
+		sourceFile, NULL, 0,
+		NULL, 0,
+		CXTranslationUnit_None);
+
+	FILE* out = fopen(asmFile, "w");
 	fprintf(out, "\t.text\n");
 	fprintf(out, "\t.intel_syntax noprefix\n");
 	fprintf(out, "\t.file\t\"test1.c\"\n");
 	fprintf(out, "\t.globl\tmain\n");
 	fprintf(out, "main:\n");
-	fprintf(out, "\tpush\trax\n");
-	fprintf(out, "\tmov\tdword ptr [rsp + 4], 0\n");
 
 	CXCursor cursor = clang_getTranslationUnitCursor(unit);
 	VisitData data = {};
@@ -319,17 +393,15 @@ int main(int argc, char** argv) {
 	data.funcBody = arenaPushStructZero(&arena, FuncBody);
 	clang_visitChildren(cursor, visitNode, &data);
 
-	VarSlots slots = assignVarsToSlots(&arena, data.funcBody);
-
 	clang_disposeTranslationUnit(unit);
 
-	fprintf(out, "\tpop\trcx\n");
+	writeFuncBody(&arena, out, data.funcBody);
+
 	fprintf(out, "\tret\n");
 	fprintf(out, "\n");
 	fclose(out);
 
-	findAndExecuteClang(&arena);
-
+	findAndExecuteClang(&arena, asmFile, outputFile);
 
 	return 0;
 }
