@@ -41,7 +41,8 @@ enum StmtKind {
 };
 
 enum Operator {
-	Operator_Plus
+	Operator_Plus,
+	Operator_Minus,
 };
 
 struct Stmt {
@@ -107,6 +108,18 @@ Operand popExprResult(VisitData* data) {
 	return operand;
 }
 
+Operator getOperator(CXString tokenString) {
+	const char* cstring = clang_getCString(tokenString);
+	if (strcmp(cstring, "+") == 0) {
+		return Operator_Plus;
+	} else if (strcmp(cstring, "-") == 0) {
+		return Operator_Minus;
+	} else {
+		assert(false);
+		return Operator_Plus;
+	}
+}
+
 CXChildVisitResult visitNode(
 	CXCursor cursor,
 	CXCursor parent,
@@ -146,18 +159,17 @@ CXChildVisitResult visitNode(
 		CXSourceLocation loc = clang_getCursorLocation(cursor);
 		CXToken* token = clang_getToken(unit, loc);
 		CXString tokenString = clang_getTokenSpelling(unit, *token);
-		if (strcmp(clang_getCString(tokenString), "+") == 0 || true) {
-			data->tempCount++;
-			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-			stmt->kind = StmtKind_Assignment;
-			stmt->op = Operator_Plus;
-			stmt->dest.kind = OperandKind_TemporaryVar;
-			stmt->dest.tempNum = data->tempCount;
-			stmt->operands[1] = popExprResult(data); // Order of pop is important.
-			stmt->operands[0] = popExprResult(data);
-			pushExprResult(data->arena, data, stmt->dest);
-			addStmt(data->funcBody, stmt);
-		}
+		Operator op = getOperator(tokenString);
+		data->tempCount++;
+		Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+		stmt->kind = StmtKind_Assignment;
+		stmt->op = op;
+		stmt->dest.kind = OperandKind_TemporaryVar;
+		stmt->dest.tempNum = data->tempCount;
+		stmt->operands[1] = popExprResult(data); // Order of pop is important.
+		stmt->operands[0] = popExprResult(data);
+		pushExprResult(data->arena, data, stmt->dest);
+		addStmt(data->funcBody, stmt);
 		clang_disposeString(tokenString);
 		clang_disposeTokens(unit, token, 1);
 		return CXChildVisit_Continue;
@@ -289,8 +301,18 @@ void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 	for (Stmt* stmt = funcBody->first; stmt != NULL; stmt = stmt->next) {
 		if (stmt->kind == StmtKind_Assignment) {
 			u32 destOffset = getRspOffsetForVar(varSlots, stmt->dest);
+			const char* opString;
+			if (stmt->op == Operator_Plus) {
+				opString = "add";
+			} if (stmt->op == Operator_Minus) {
+				opString = "sub";
+			} else {
+				opString = "add";
+			}
 			if (stmt->operands[0].kind != OperandKind_IntLiteral ||
 			    stmt->operands[1].kind != OperandKind_IntLiteral) {
+				// x86 does not allow memory to memory operation,
+				// we need to pass it through intermediary register.
 				fprintf(out, "\tmov\teax, ");
 				if (stmt->operands[0].kind == OperandKind_IntLiteral) {
 					fprintf(out, "%d\n", stmt->operands[0].intValue);
@@ -299,7 +321,7 @@ void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 					fprintf(out, "dword ptr [rsp + %d]\n", operandOffset);
 				}
 				// TODO: Use correct operation!
-				fprintf(out, "\tadd\teax, ");
+				fprintf(out, "\t%s\teax, ", opString);
 				if (stmt->operands[1].kind == OperandKind_IntLiteral) {
 					fprintf(out, "%d\n", stmt->operands[1].intValue);
 				} else {
@@ -316,7 +338,7 @@ void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 					fprintf(out, "dword ptr [rsp + %d]\n", operandOffset);
 				}
 				// TODO: Use correct operation!
-				fprintf(out, "\tadd\tdword ptr [rsp + %d], ", destOffset);
+				fprintf(out, "\t%s\tdword ptr [rsp + %d], ", opString, destOffset);
 				if (stmt->operands[1].kind == OperandKind_IntLiteral) {
 					fprintf(out, "%d\n", stmt->operands[1].intValue);
 				} else {
