@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <windows.h>
 
+#include "tree_sitter/api.h"
 #include "typedefs.h"
 #include "parser_defs.h"
 #include "memory.h"
@@ -42,6 +43,8 @@ enum Operator {
 	Operator_Mult,
 	Operator_Div,
 	Operator_Assignment,
+	Operator_Negate,
+	Operator_LogicalNot,
 };
 
 struct Stmt {
@@ -270,6 +273,21 @@ void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 				fprintf(out, "\tidiv\t");
 				writeOperand(out, stmt->operands[1], varSlots, true);
 				fprintf(out, "\tmov\tdword ptr [rsp + %d], eax\n", destOffset);
+			} else if (stmt->op == Operator_Negate) {
+				fprintf(out, "\txor\teax, eax\n");
+				fprintf(out, "\tsub\teax, ");
+				writeOperand(out, stmt->operands[0], varSlots, true);
+				fprintf(out, "\tmov\tdword ptr [rsp + %d], eax\n", destOffset);
+			} else if (stmt->op == Operator_LogicalNot) {
+				assert(stmt->operands[0].kind != OperandKind_IntLiteral);
+				fprintf(out, "\tcmp\t");
+				writeOperand(out, stmt->operands[0], varSlots, false);
+				fprintf(out, ", 0\n");
+				fprintf(out, "\tsetne\tal\n");
+				fprintf(out, "\txor\tal, -1\n");
+				fprintf(out, "\tand\tal, 1\n");
+				fprintf(out, "\tmovzx\teax, al\n");
+				fprintf(out, "\tmov\tdword ptr [rsp + %d], eax\n", destOffset);
 			} else {
 				const char* opString;
 				if (stmt->op == Operator_Plus) {
@@ -374,8 +392,19 @@ Operand nextTemporaryVar(VisitData* data) {
 	};
 }
 
+Operand saveLiteralToVar(VisitData* data, Operand literal) {
+	Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+	stmt->kind = StmtKind_Assignment;
+	stmt->op = Operator_Assignment;
+	stmt->dest = nextTemporaryVar(data);
+	stmt->operands[0] = literal;
+	addStmt(data->funcBody, stmt);
+	return stmt->dest;
+}
+
 Operand visitExpr(VisitData* data, TSNode node) {
-	if (ts_node_symbol(node) == sym_number_literal) {
+	TSSymbol nodeSymbol = ts_node_symbol(node);
+	if (nodeSymbol == sym_number_literal) {
 		char buf[256] = {};
 		copyNodeString(data->sourceCodeData, node, buf);
 		int literal = atoi(buf);
@@ -383,7 +412,7 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			.kind = OperandKind_IntLiteral,
 			.intValue = literal
 		};
-	} else if (ts_node_symbol(node) == sym_binary_expression) {
+	} else if (nodeSymbol == sym_binary_expression) {
 		assert(ts_node_child_count(node) == 3);
 		Operand left = visitExpr(data, ts_node_child(node, 0));
 		Operand right = visitExpr(data, ts_node_child(node, 2));
@@ -411,18 +440,41 @@ Operand visitExpr(VisitData* data, TSNode node) {
 		stmt->operands[0] = left;
 		if (op == Operator_Div && right.kind == OperandKind_IntLiteral) {
 			// For divide operation, save the literal to a stack location.
-			Stmt* stmt2 = arenaPushStructZero(data->arena, Stmt);
-			stmt2->kind = StmtKind_Assignment;
-			stmt2->op = Operator_Assignment;
-			stmt2->dest = nextTemporaryVar(data);
-			stmt2->operands[0] = right;
-			addStmt(data->funcBody, stmt2);
-			stmt->operands[1] = stmt2->dest;
+			stmt->operands[1] = saveLiteralToVar(data, right);
 		} else {
 			stmt->operands[1] = right;
 		}
 		addStmt(data->funcBody, stmt);
 		return stmt->dest;
+	} else if (nodeSymbol == sym_unary_expression) {
+		assert(ts_node_child_count(node) == 2);
+		TSSymbol firstChildSymbol = ts_node_symbol(ts_node_child(node, 0));
+		if (firstChildSymbol == anon_sym_DASH) {
+			Operand inner = visitExpr(data, ts_node_child(node, 1));
+			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+			stmt->kind = StmtKind_Assignment;
+			stmt->op = Operator_Negate;
+			stmt->dest = nextTemporaryVar(data);
+			stmt->operands[0] = inner;
+			addStmt(data->funcBody, stmt);
+			return stmt->dest;
+		} else if (firstChildSymbol == anon_sym_BANG) {
+			Operand inner = visitExpr(data, ts_node_child(node, 1));
+			if (inner.kind == OperandKind_IntLiteral) {
+				inner = saveLiteralToVar(data, inner);
+			}
+			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+			stmt->kind = StmtKind_Assignment;
+			stmt->op = Operator_LogicalNot;
+			stmt->dest = nextTemporaryVar(data);
+			stmt->operands[0] = inner;
+			addStmt(data->funcBody, stmt);
+			return stmt->dest;
+		} else {
+			assert(false); // Unimplement unary expression.
+		}
+	} else if (nodeSymbol == sym_parenthesized_expression) {
+		return visitExpr(data, ts_node_named_child(node, 0));
 	}
 	return {};
 }
