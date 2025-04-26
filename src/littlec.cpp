@@ -5,15 +5,11 @@
 #include <assert.h>
 #include <windows.h>
 
-#include <clang-c/Index.h>
-
 #include "typedefs.h"
+#include "parser_defs.h"
 #include "memory.h"
-#include "clang-c/CXString.h"
 
 #define arrayCount(a) (sizeof(a)/sizeof((a)[0]))
-
-CXTranslationUnit unit;
 
 enum OperandKind {
 	OperandKind_Variable,
@@ -43,6 +39,9 @@ enum StmtKind {
 enum Operator {
 	Operator_Plus,
 	Operator_Minus,
+	Operator_Mult,
+	Operator_Div,
+	Operator_Assignment,
 };
 
 struct Stmt {
@@ -63,15 +62,25 @@ struct FuncBody {
 	Stmt* last;
 };
 
+struct LineTable {
+	u32* linesOffsets;
+	u32 count;
+};
+
+struct SourceCodeData {
+	const char* source;
+	LineTable lineTable;
+};
+
 struct VisitData {
 	Arena* arena;
 	int returnCode;
 	bool isNegate;
-	FILE* out;
 	TranslateExprResult* exprResult;
 	TranslateExprResult* nextFreeExprResult;
 	FuncBody* funcBody;
 	int tempCount;
+	SourceCodeData sourceCodeData;
 };
 
 void addStmt(FuncBody* body, Stmt* stmt) {
@@ -106,83 +115,6 @@ Operand popExprResult(VisitData* data) {
 	result->next = data->nextFreeExprResult;
 	data->nextFreeExprResult = result;
 	return operand;
-}
-
-Operator getOperator(CXString tokenString) {
-	const char* cstring = clang_getCString(tokenString);
-	if (strcmp(cstring, "+") == 0) {
-		return Operator_Plus;
-	} else if (strcmp(cstring, "-") == 0) {
-		return Operator_Minus;
-	} else {
-		assert(false);
-		return Operator_Plus;
-	}
-}
-
-CXChildVisitResult visitNode(
-	CXCursor cursor,
-	CXCursor parent,
-	CXClientData client_data) {
-
-	VisitData* data = (VisitData*)client_data;
-	CXCursorKind cursorKind = clang_getCursorKind(cursor);
-	if (cursorKind == CXCursor_IntegerLiteral) {
-		CXSourceLocation loc = clang_getCursorLocation(cursor);
-		CXToken* token = clang_getToken(unit, loc);
-		CXString tokenString = clang_getTokenSpelling(unit, *token);
-		data->returnCode = atoi(clang_getCString(tokenString));
-		Operand operand;
-		operand.kind = OperandKind_IntLiteral;
-		operand.intValue = atoi(clang_getCString(tokenString));
-		pushExprResult(data->arena, data, operand);
-		if (clang_getCursorKind(parent) == CXCursor_UnaryOperator) {
-			CXSourceLocation loc = clang_getCursorLocation(parent);
-			CXToken* token = clang_getToken(unit, loc);
-			CXString tokenString = clang_getTokenSpelling(unit, *token);
-			if (strcmp(clang_getCString(tokenString), "-") == 0) {
-				data->isNegate = true;
-				//fprintf(data->out, "\txor\teax, eax\n");
-				//fprintf(data->out, "\tsub\teax, %d\n", data->returnCode);
-			}
-			clang_disposeString(tokenString);
-			clang_disposeTokens(unit, token, 1);
-		}
-		if (!data->isNegate) {
-			//fprintf(data->out, "\tmov\teax, %d\n", data->returnCode);
-		}
-		clang_disposeString(tokenString);
-		clang_disposeTokens(unit, token, 1);
-		return CXChildVisit_Continue;
-	} else if (cursorKind == CXCursor_BinaryOperator) {
-		clang_visitChildren(cursor, visitNode, client_data);
-		CXSourceLocation loc = clang_getCursorLocation(cursor);
-		CXToken* token = clang_getToken(unit, loc);
-		CXString tokenString = clang_getTokenSpelling(unit, *token);
-		Operator op = getOperator(tokenString);
-		data->tempCount++;
-		Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-		stmt->kind = StmtKind_Assignment;
-		stmt->op = op;
-		stmt->dest.kind = OperandKind_TemporaryVar;
-		stmt->dest.tempNum = data->tempCount;
-		stmt->operands[1] = popExprResult(data); // Order of pop is important.
-		stmt->operands[0] = popExprResult(data);
-		pushExprResult(data->arena, data, stmt->dest);
-		addStmt(data->funcBody, stmt);
-		clang_disposeString(tokenString);
-		clang_disposeTokens(unit, token, 1);
-		return CXChildVisit_Continue;
-	} else if (cursorKind == CXCursor_ReturnStmt) {
-		clang_visitChildren(cursor, visitNode, client_data);
-		Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-		stmt->kind = StmtKind_Return;
-		stmt->operand = popExprResult(data);
-		addStmt(data->funcBody, stmt);
-		return CXChildVisit_Continue;
-	}
-
-	return CXChildVisit_Recurse;
 }
 
 void findAndExecuteClang(Arena* arena, char* asmFile, char* outputFile) {
@@ -282,9 +214,22 @@ VarSlots assignVarsToSlots(Arena* arena, FuncBody* body) {
 	return result;
 }
 
+bool equal(Operand operand1, Operand operand2) {
+	if (operand1.kind == operand2.kind) {
+		if (operand1.kind == OperandKind_TemporaryVar && operand1.tempNum == operand2.tempNum) {
+			return true;
+		} else if (operand1.kind == OperandKind_Variable && strcmp(operand1.varName, operand2.varName) == 0) {
+			return true;
+		} else if (operand1.intValue == operand2.intValue) {
+			return true;
+		}
+	}
+	return false;
+}
+
 u32 getRspOffsetForVar(VarSlots varSlots, Operand var) {
 	for (VarSlot* slot = varSlots.first; slot != NULL; slot = slot->next) {
-		if (memcmp(&slot->var, &var, sizeof(Operand)) == 0) {
+		if (equal(slot->var, var)) {
 			u32 offset = varSlots.slotsSpace - (slot->index + 1) * 4;
 			assert(offset >= 0);
 			return offset;
@@ -294,6 +239,18 @@ u32 getRspOffsetForVar(VarSlots varSlots, Operand var) {
 	return 0;
 }
 
+void writeOperand(FILE* out, Operand operand, VarSlots varSlots, bool newLine) {
+	if (operand.kind == OperandKind_IntLiteral) {
+		fprintf(out, "%d", operand.intValue);
+	} else {
+		u32 operandOffset = getRspOffsetForVar(varSlots, operand);
+		fprintf(out, "dword ptr [rsp + %d]", operandOffset);
+	}
+	if (newLine) {
+		fprintf(out, "\n");
+	}
+}
+
 void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 	TemproraryMemory temp = beginTemporaryMemory(arena);
 	VarSlots varSlots = assignVarsToSlots(arena, funcBody);
@@ -301,52 +258,40 @@ void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 	for (Stmt* stmt = funcBody->first; stmt != NULL; stmt = stmt->next) {
 		if (stmt->kind == StmtKind_Assignment) {
 			u32 destOffset = getRspOffsetForVar(varSlots, stmt->dest);
-			const char* opString;
-			if (stmt->op == Operator_Plus) {
-				opString = "add";
-			} if (stmt->op == Operator_Minus) {
-				opString = "sub";
+			if (stmt->op == Operator_Assignment) {
+				fprintf(out, "\tmov\t");
+				writeOperand(out, stmt->dest, varSlots, false);
+				fprintf(out, ", ");
+				writeOperand(out, stmt->operands[0], varSlots, true);
+			} else if (stmt->op == Operator_Div) {
+				fprintf(out, "\tmov\teax, ");
+				writeOperand(out, stmt->operands[0], varSlots, true);
+				fprintf(out, "\tcdq\n");
+				fprintf(out, "\tidiv\t");
+				writeOperand(out, stmt->operands[1], varSlots, true);
+				fprintf(out, "\tmov\tdword ptr [rsp + %d], eax\n", destOffset);
 			} else {
-				opString = "add";
-			}
-			if (stmt->operands[0].kind != OperandKind_IntLiteral ||
-			    stmt->operands[1].kind != OperandKind_IntLiteral) {
+				const char* opString;
+				if (stmt->op == Operator_Plus) {
+					opString = "add";
+				} else if (stmt->op == Operator_Minus) {
+					opString = "sub";
+				} else if (stmt->op == Operator_Mult) {
+					opString = "imul";
+				} else {
+					opString = "add";
+				}
 				// x86 does not allow memory to memory operation,
 				// we need to pass it through intermediary register.
 				fprintf(out, "\tmov\teax, ");
-				if (stmt->operands[0].kind == OperandKind_IntLiteral) {
-					fprintf(out, "%d\n", stmt->operands[0].intValue);
-				} else {
-					u32 operandOffset = getRspOffsetForVar(varSlots, stmt->operands[0]);
-					fprintf(out, "dword ptr [rsp + %d]\n", operandOffset);
-				}
-				// TODO: Use correct operation!
+				writeOperand(out, stmt->operands[0], varSlots, true);
 				fprintf(out, "\t%s\teax, ", opString);
-				if (stmt->operands[1].kind == OperandKind_IntLiteral) {
-					fprintf(out, "%d\n", stmt->operands[1].intValue);
-				} else {
-					u32 operandOffset = getRspOffsetForVar(varSlots, stmt->operands[1]);
-					fprintf(out, "dword ptr [rsp + %d]\n", operandOffset);
-				}
+				writeOperand(out, stmt->operands[1], varSlots, true);
 				fprintf(out, "\tmov\tdword ptr [rsp + %d], eax\n", destOffset);
-			} else {
-				fprintf(out, "\tmov\tdword ptr [rsp + %d], ", destOffset);
-				if (stmt->operands[0].kind == OperandKind_IntLiteral) {
-					fprintf(out, "%d\n", stmt->operands[0].intValue);
-				} else {
-					u32 operandOffset = getRspOffsetForVar(varSlots, stmt->operands[0]);
-					fprintf(out, "dword ptr [rsp + %d]\n", operandOffset);
-				}
-				// TODO: Use correct operation!
-				fprintf(out, "\t%s\tdword ptr [rsp + %d], ", opString, destOffset);
-				if (stmt->operands[1].kind == OperandKind_IntLiteral) {
-					fprintf(out, "%d\n", stmt->operands[1].intValue);
-				} else {
-					u32 operandOffset = getRspOffsetForVar(varSlots, stmt->operands[1]);
-					fprintf(out, "dword ptr [rsp + %d]\n", operandOffset);
-				}
 			}
 		} else if (stmt->kind == StmtKind_Return) {
+			fprintf(out, "\tmov\teax, ");
+			writeOperand(out, stmt->operand, varSlots, true);
 			if (stmt->operand.kind == OperandKind_IntLiteral) {
 				fprintf(out, "\tmov\teax, %d\n", stmt->operand.intValue);
 			} else {
@@ -367,9 +312,172 @@ void printUsage(char** argv) {
 	printf("%s source.c -o output\n", argv[0]);
 }
 
-int main(int argc, char** argv) {
-	CXIndex index = clang_createIndex(0, 0);
+void visitTSNode(TSNode node) {
+	printf("Visiting node type: %s\n", ts_node_type(node));
+	printf("String: %s\n",	ts_node_string(node));
+	for (int i = 0; i < ts_node_named_child_count(node); i++) {
+		TSNode child = ts_node_named_child(node, i);
+		visitTSNode(child);
+	}
+}
 
+u32 pointToFlatIndex(LineTable lineTable, TSPoint point) {
+	return lineTable.linesOffsets[point.row] + point.column;
+}
+
+bool nodeContentEqualsString(SourceCodeData data, TSNode node, const char* string) {
+	TSPoint pointStart = ts_node_start_point(node);
+	TSPoint pointEnd = ts_node_end_point(node);
+	u32 start = pointToFlatIndex(data.lineTable, pointStart);
+	u32 end = pointToFlatIndex(data.lineTable, pointEnd);
+	u32 i = start;
+	u32 j = 0;
+	for (; i < end && string[j] != 0; i++, j++) {
+		if (data.source[i] != string[j]) {
+			return false;
+		}
+	}
+	if (i < end) {
+		return false;
+	}
+	return true;
+}
+
+bool isMain(SourceCodeData data, TSNode node) {
+	if (strcmp(ts_node_type(node), "function_definition") == 0) { 
+		TSNode declarator1 = ts_node_child_by_field_id(node, field_declarator);
+		if (!ts_node_is_null(declarator1)) {
+			TSNode declarator2 = ts_node_child_by_field_id(declarator1, field_declarator);
+			if (!ts_node_is_null(declarator2)) {
+				TSPoint start = ts_node_start_point(declarator2);
+				TSPoint end = ts_node_end_point(declarator2);
+				if (nodeContentEqualsString(data, declarator2, "main")) {
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+void copyNodeString(SourceCodeData sourceData, TSNode node, char* dest) {
+	u32 start = pointToFlatIndex(sourceData.lineTable, ts_node_start_point(node));
+	u32 end = pointToFlatIndex(sourceData.lineTable, ts_node_end_point(node));
+	copyString(sourceData.source + start, dest, end - start);
+}
+
+Operand nextTemporaryVar(VisitData* data) {
+	data->tempCount++;
+	return {
+		.kind = OperandKind_TemporaryVar,
+		.tempNum = data->tempCount,
+	};
+}
+
+Operand visitExpr(VisitData* data, TSNode node) {
+	if (ts_node_symbol(node) == sym_number_literal) {
+		char buf[256] = {};
+		copyNodeString(data->sourceCodeData, node, buf);
+		int literal = atoi(buf);
+		return {
+			.kind = OperandKind_IntLiteral,
+			.intValue = literal
+		};
+	} else if (ts_node_symbol(node) == sym_binary_expression) {
+		assert(ts_node_child_count(node) == 3);
+		Operand left = visitExpr(data, ts_node_child(node, 0));
+		Operand right = visitExpr(data, ts_node_child(node, 2));
+		Operator op;
+		switch (ts_node_symbol(ts_node_child(node, 1))) {
+			case anon_sym_PLUS:
+				op = Operator_Plus;
+				break;
+			case anon_sym_DASH:
+				op = Operator_Minus;
+				break;
+			case anon_sym_STAR:
+				op = Operator_Mult;
+				break;
+			case anon_sym_SLASH:
+				op = Operator_Div;
+				break;
+			default:
+				break;
+		}
+		Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+		stmt->kind = StmtKind_Assignment;
+		stmt->op = op;
+		stmt->dest = nextTemporaryVar(data);
+		stmt->operands[0] = left;
+		if (op == Operator_Div && right.kind == OperandKind_IntLiteral) {
+			// For divide operation, save the literal to a stack location.
+			Stmt* stmt2 = arenaPushStructZero(data->arena, Stmt);
+			stmt2->kind = StmtKind_Assignment;
+			stmt2->op = Operator_Assignment;
+			stmt2->dest = nextTemporaryVar(data);
+			stmt2->operands[0] = right;
+			addStmt(data->funcBody, stmt2);
+			stmt->operands[1] = stmt2->dest;
+		} else {
+			stmt->operands[1] = right;
+		}
+		addStmt(data->funcBody, stmt);
+		return stmt->dest;
+	}
+	return {};
+}
+
+void visitBody(VisitData* data, TSNode node) {
+	for (u32 i = 0; i < ts_node_named_child_count(node); i++) {
+		TSNode child = ts_node_named_child(node, i);
+		if (ts_node_symbol(child) == sym_return_statement) {
+			// handle return.
+			assert(ts_node_named_child_count(child) == 1);
+			TSNode exprNode = ts_node_named_child(child, 0);
+			Operand expr = visitExpr(data, exprNode);
+			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+			stmt->kind = StmtKind_Return;
+			stmt->operand = expr;
+			addStmt(data->funcBody, stmt);
+		} else if (ts_node_symbol(child) == sym_assignment_expression) {
+			// handle assignment.
+		}
+	}
+}
+
+void visitRoot(VisitData* data, TSNode node) {
+	for (int i = 0; i < ts_node_named_child_count(node); i++) {
+		TSNode child = ts_node_named_child(node, i);
+		if (isMain(data->sourceCodeData, child)) {
+			TSNode body = ts_node_child_by_field_id(child, field_body);
+			if (!ts_node_is_null(body)) {
+				visitBody(data, body);
+			}
+		}
+	}
+}
+
+char* readEntireFile(Arena* arena, const char* filePath) {
+	FILE* file = fopen(filePath, "rb");
+	fseek(file, 0, SEEK_END);
+	u32 pos = ftell(file);
+	fseek(file, 0, SEEK_SET);
+	char* result = arenaPushArrayZero(arena, char, pos + 1);
+	TemproraryMemory temp = beginTemporaryMemory(arena);
+	char* content = arenaPushArrayZero(arena, char, pos + 1);
+	fread(content, 1, pos, file);
+	for (u32 i = 0, j = 0; j < pos + 1; j++) {
+		if (content[j] == '\r') {
+		} else {
+			result[i] = content[j];
+			i++;
+		}
+	}
+	endTemporaryMemory(temp);
+	return result;
+}
+
+int main(int argc, char** argv) {
 	Arena arena = createArena(1 * 1024 * 1024);
 
 	// Parse command line arguments.
@@ -394,11 +502,52 @@ int main(int argc, char** argv) {
 	memcpy(asmFile, outputFile, outputNameLength);
 	memcpy(asmFile + outputNameLength, ".s", 3);
 
-	unit = clang_parseTranslationUnit(
-		index,
-		sourceFile, NULL, 0,
-		NULL, 0,
-		CXTranslationUnit_None);
+	char* fileData = readEntireFile(&arena, sourceFile);
+
+	u32 lineCount = 0;
+	for (char* p = fileData; *p; p++) {
+		if (*p == '\n') {
+			lineCount++;
+		}
+	}
+	LineTable lineTable;
+	lineTable.count = lineCount;
+	lineTable.linesOffsets = arenaPushArrayZero(&arena, u32, lineCount);
+	u32 sourceLength = strlen(fileData);
+	for (u32 charIndex = 0, lineIndex = 1; charIndex < sourceLength; charIndex++) {
+		if (fileData[charIndex] == '\n') {
+			lineTable.linesOffsets[lineIndex] = charIndex + 1;
+			lineIndex++;
+			if (lineIndex >= lineCount) {
+				break;
+			}
+		}
+	}
+
+	TSParser* parser = ts_parser_new();
+	ts_parser_set_language(parser, tree_sitter_c());
+	const char* sourceCode = fileData;
+	TSTree* tree = ts_parser_parse_string(
+		parser,
+		NULL,
+		sourceCode,
+		strlen(sourceCode)
+	);
+
+	SourceCodeData sourceCodeData;
+	sourceCodeData.source = sourceCode;
+	sourceCodeData.lineTable = lineTable;
+	VisitData visitData = {};
+	visitData.isNegate = false;
+	visitData.arena = &arena;
+	visitData.funcBody = arenaPushStructZero(&arena, FuncBody);
+	visitData.sourceCodeData = sourceCodeData;
+
+	visitRoot(&visitData, ts_tree_root_node(tree));
+
+	ts_tree_delete(tree);
+	ts_parser_delete(parser);
+
 
 	FILE* out = fopen(asmFile, "w");
 	fprintf(out, "\t.text\n");
@@ -407,17 +556,7 @@ int main(int argc, char** argv) {
 	fprintf(out, "\t.globl\tmain\n");
 	fprintf(out, "main:\n");
 
-	CXCursor cursor = clang_getTranslationUnitCursor(unit);
-	VisitData data = {};
-	data.isNegate = false;
-	data.out = out;
-	data.arena = &arena;
-	data.funcBody = arenaPushStructZero(&arena, FuncBody);
-	clang_visitChildren(cursor, visitNode, &data);
-
-	clang_disposeTranslationUnit(unit);
-
-	writeFuncBody(&arena, out, data.funcBody);
+	writeFuncBody(&arena, out, visitData.funcBody);
 
 	fprintf(out, "\tret\n");
 	fprintf(out, "\n");
