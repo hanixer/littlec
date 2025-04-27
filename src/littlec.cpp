@@ -13,9 +13,15 @@
 #define arrayCount(a) (sizeof(a)/sizeof((a)[0]))
 
 enum OperandKind {
-	OperandKind_Variable,
-	OperandKind_IntLiteral,
-	OperandKind_TemporaryVar
+	Operand_Variable,
+	Operand_IntLiteral,
+	Operand_TemporaryVar,
+	Operand_Reg,
+};
+
+enum Reg {
+	Reg_Eax,
+	Reg_Al,
 };
 
 struct Operand {
@@ -23,18 +29,20 @@ struct Operand {
 	union {
 		char* varName;
 		int intValue;
-		int tempNum;
+		u32 tempNum;
+		Reg reg;
 	};
 };
 
-struct TranslateExprResult {
-	TranslateExprResult* next;
-	Operand operand;
-};
-
 enum StmtKind {
-	StmtKind_Assignment,
-	StmtKind_Return,
+	Stmt_Assignment,
+	Stmt_Return,
+	Stmt_Compare,
+	Stmt_JumpEq,
+	Stmt_JumpNotEq,
+	Stmt_Jump,
+	Stmt_MoveZeroExtend,
+	Stmt_Label,
 };
 
 enum Operator {
@@ -45,17 +53,30 @@ enum Operator {
 	Operator_Assignment,
 	Operator_Negate,
 	Operator_LogicalNot,
+	Operator_LogicalAnd,
+	Operator_LogicalOr,
 };
 
 struct Stmt {
 	StmtKind kind;
 	union {
-		Operand operand;
+		struct {
+			Operand operand;
+		} ret;
 		struct {
 			Operator op;
 			Operand dest;
 			Operand operands[2];
-		};
+		} assign;
+		struct {
+			u32 labelNum;
+		} jump;
+		struct {
+			Operand operands[2];
+		} cmp;
+		struct {
+			u32 labelNum;
+		} label;
 	};
 	Stmt* next;
 };
@@ -77,13 +98,10 @@ struct SourceCodeData {
 
 struct VisitData {
 	Arena* arena;
-	int returnCode;
-	bool isNegate;
-	TranslateExprResult* exprResult;
-	TranslateExprResult* nextFreeExprResult;
 	FuncBody* funcBody;
-	int tempCount;
 	SourceCodeData sourceCodeData;
+	u32 tempCount;
+	u32 labelCount;
 };
 
 void addStmt(FuncBody* body, Stmt* stmt) {
@@ -94,30 +112,6 @@ void addStmt(FuncBody* body, Stmt* stmt) {
 		body->last->next = stmt;
 		body->last = stmt;
 	}
-}
-
-void pushExprResult(Arena* arena, VisitData* data, Operand operand) {
-	TranslateExprResult* result;
-	if (data->nextFreeExprResult != NULL) {
-		result = data->nextFreeExprResult;
-		data->nextFreeExprResult = result->next;
-	} else {
-		result = arenaPushStructZero(arena, TranslateExprResult);
-	}
-	result->next = data->exprResult;
-	result->operand = operand;
-	data->exprResult = result;
-}
-
-Operand popExprResult(VisitData* data) {
-	assert(data->exprResult != NULL);
-	TranslateExprResult* result = data->exprResult;
-	Operand operand = result->operand;
-	data->exprResult = result->next;
-	memset(result, 0, sizeof(TranslateExprResult));
-	result->next = data->nextFreeExprResult;
-	data->nextFreeExprResult = result;
-	return operand;
 }
 
 void findAndExecuteClang(Arena* arena, char* asmFile, char* outputFile) {
@@ -191,16 +185,21 @@ u32 align(u32 value, u32 alignment) {
 	return result;
 }
 
+bool isVarOperand(Operand operand) {
+	return operand.kind == Operand_Variable
+		|| operand.kind == Operand_TemporaryVar;
+}
+
 // For, we use a linked list for var -> index mapping.
 VarSlots assignVarsToSlots(Arena* arena, FuncBody* body) {
 	VarSlots result = {};
 	u32 index = 0;
 	for (Stmt* stmt = body->first; stmt != NULL; stmt = stmt->next) {
-		if (stmt->kind == StmtKind_Assignment) {
+		if (stmt->kind == Stmt_Assignment && isVarOperand(stmt->assign.dest)) {
 			// For now, we assume that each variable
 			// has only one assignment.
 			VarSlot* slot = arenaPushStructZero(arena, VarSlot);
-			slot->var = stmt->dest;
+			slot->var = stmt->assign.dest;
 			slot->index = index;
 			index++;
 			result.slotsCount++;
@@ -219,15 +218,25 @@ VarSlots assignVarsToSlots(Arena* arena, FuncBody* body) {
 
 bool equal(Operand operand1, Operand operand2) {
 	if (operand1.kind == operand2.kind) {
-		if (operand1.kind == OperandKind_TemporaryVar && operand1.tempNum == operand2.tempNum) {
+		if (operand1.kind == Operand_TemporaryVar && operand1.tempNum == operand2.tempNum) {
 			return true;
-		} else if (operand1.kind == OperandKind_Variable && strcmp(operand1.varName, operand2.varName) == 0) {
+		} else if (operand1.kind == Operand_Variable && strcmp(operand1.varName, operand2.varName) == 0) {
 			return true;
 		} else if (operand1.intValue == operand2.intValue) {
 			return true;
 		}
 	}
 	return false;
+}
+
+void printVar(Operand var) {
+	if (var.kind == Operand_Variable) {
+		printf("Named variable: %s\n", var.varName);
+	} else if (var.kind == Operand_TemporaryVar) {
+		printf("Temp variable: %d\n", var.tempNum);
+	} else {
+		printf("Not a variable\n");
+	}
 }
 
 u32 getRspOffsetForVar(VarSlots varSlots, Operand var) {
@@ -238,13 +247,35 @@ u32 getRspOffsetForVar(VarSlots varSlots, Operand var) {
 			return offset;
 		}
 	}
-	assert(false); // Var has not been found;
+	printf("==========================\n");
+	printf("Failed to find a variable:\n");
+	printVar(var);
+	printf("List:\n");
+	for (VarSlot* slot = varSlots.first; slot != NULL; slot = slot->next) {
+		printVar(slot->var);
+	}
+	printf("==========================\n");
+	assert(false); // Var has not been found
 	return 0;
 }
 
+const char* getRegString(Reg reg) {
+	switch (reg) {
+		case Reg_Eax:
+			return "eax";
+		case Reg_Al:
+			return "al";
+		default:
+			assert(false);
+			return "wrongReg";
+	}
+}
+
 void writeOperand(FILE* out, Operand operand, VarSlots varSlots, bool newLine) {
-	if (operand.kind == OperandKind_IntLiteral) {
+	if (operand.kind == Operand_IntLiteral) {
 		fprintf(out, "%d", operand.intValue);
+	} else if (operand.kind == Operand_Reg) {
+		fprintf(out, "%s", getRegString(operand.reg));
 	} else {
 		u32 operandOffset = getRspOffsetForVar(varSlots, operand);
 		fprintf(out, "dword ptr [rsp + %d]", operandOffset);
@@ -254,47 +285,76 @@ void writeOperand(FILE* out, Operand operand, VarSlots varSlots, bool newLine) {
 	}
 }
 
+void writeInstruction2Operands(FILE* out, VarSlots varSlots, const char* inst, Operand operand1, Operand operand2) {
+	fprintf(out, "\t%s\t", inst);
+	writeOperand(out, operand1, varSlots, false);
+	fprintf(out, ", ");
+	writeOperand(out, operand2, varSlots, true);
+}
+
+void writeInstruction2Operands(FILE* out, VarSlots varSlots, const char* inst, Operand operand1, Reg reg) {
+	Operand operand2 = {
+		.kind = Operand_Reg,
+		.reg = reg,
+	};
+	writeInstruction2Operands(out, varSlots, inst, operand1, operand2);
+}
+
+const char* getJumpInstIfPossible(StmtKind kind) {
+	switch (kind) {
+		case Stmt_Jump:
+			return "jmp";
+		case Stmt_JumpEq:
+			return "je";
+		case Stmt_JumpNotEq:
+			return "jne";
+		default:
+			return NULL;
+	}
+}
+
 void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 	TemproraryMemory temp = beginTemporaryMemory(arena);
 	VarSlots varSlots = assignVarsToSlots(arena, funcBody);
 	fprintf(out, "\tsub\trsp, %d\n", varSlots.slotsSpace);
 	for (Stmt* stmt = funcBody->first; stmt != NULL; stmt = stmt->next) {
-		if (stmt->kind == StmtKind_Assignment) {
-			u32 destOffset = getRspOffsetForVar(varSlots, stmt->dest);
-			if (stmt->op == Operator_Assignment) {
+		if (stmt->kind == Stmt_Assignment) {
+			if (stmt->assign.op == Operator_Assignment) {
 				fprintf(out, "\tmov\t");
-				writeOperand(out, stmt->dest, varSlots, false);
+				writeOperand(out, stmt->assign.dest, varSlots, false);
 				fprintf(out, ", ");
-				writeOperand(out, stmt->operands[0], varSlots, true);
-			} else if (stmt->op == Operator_Div) {
+				writeOperand(out, stmt->assign.operands[0], varSlots, true);
+			} else if (stmt->assign.op == Operator_Div) {
 				fprintf(out, "\tmov\teax, ");
-				writeOperand(out, stmt->operands[0], varSlots, true);
+				writeOperand(out, stmt->assign.operands[0], varSlots, true);
 				fprintf(out, "\tcdq\n");
 				fprintf(out, "\tidiv\t");
-				writeOperand(out, stmt->operands[1], varSlots, true);
-				fprintf(out, "\tmov\tdword ptr [rsp + %d], eax\n", destOffset);
-			} else if (stmt->op == Operator_Negate) {
+				writeOperand(out, stmt->assign.operands[1], varSlots, true);
+				writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
+			} else if (stmt->assign.op == Operator_Negate) {
 				fprintf(out, "\txor\teax, eax\n");
 				fprintf(out, "\tsub\teax, ");
-				writeOperand(out, stmt->operands[0], varSlots, true);
-				fprintf(out, "\tmov\tdword ptr [rsp + %d], eax\n", destOffset);
-			} else if (stmt->op == Operator_LogicalNot) {
-				assert(stmt->operands[0].kind != OperandKind_IntLiteral);
+				writeOperand(out, stmt->assign.operands[0], varSlots, true);
+				writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
+			} else if (stmt->assign.op == Operator_LogicalNot) {
+				assert(stmt->assign.operands[0].kind != Operand_IntLiteral);
 				fprintf(out, "\tcmp\t");
-				writeOperand(out, stmt->operands[0], varSlots, false);
+				writeOperand(out, stmt->assign.operands[0], varSlots, false);
 				fprintf(out, ", 0\n");
 				fprintf(out, "\tsetne\tal\n");
 				fprintf(out, "\txor\tal, -1\n");
 				fprintf(out, "\tand\tal, 1\n");
 				fprintf(out, "\tmovzx\teax, al\n");
-				fprintf(out, "\tmov\tdword ptr [rsp + %d], eax\n", destOffset);
+				writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
+			} else if (stmt->assign.op == Operator_LogicalAnd) {
+				assert(false); // We should not get logical and at this point.
 			} else {
 				const char* opString;
-				if (stmt->op == Operator_Plus) {
+				if (stmt->assign.op == Operator_Plus) {
 					opString = "add";
-				} else if (stmt->op == Operator_Minus) {
+				} else if (stmt->assign.op == Operator_Minus) {
 					opString = "sub";
-				} else if (stmt->op == Operator_Mult) {
+				} else if (stmt->assign.op == Operator_Mult) {
 					opString = "imul";
 				} else {
 					opString = "add";
@@ -302,22 +362,33 @@ void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 				// x86 does not allow memory to memory operation,
 				// we need to pass it through intermediary register.
 				fprintf(out, "\tmov\teax, ");
-				writeOperand(out, stmt->operands[0], varSlots, true);
+				writeOperand(out, stmt->assign.operands[0], varSlots, true);
 				fprintf(out, "\t%s\teax, ", opString);
-				writeOperand(out, stmt->operands[1], varSlots, true);
-				fprintf(out, "\tmov\tdword ptr [rsp + %d], eax\n", destOffset);
+				writeOperand(out, stmt->assign.operands[1], varSlots, true);
+				writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
 			}
-		} else if (stmt->kind == StmtKind_Return) {
+		} else if (stmt->kind == Stmt_Return) {
 			fprintf(out, "\tmov\teax, ");
-			writeOperand(out, stmt->operand, varSlots, true);
-			if (stmt->operand.kind == OperandKind_IntLiteral) {
-				fprintf(out, "\tmov\teax, %d\n", stmt->operand.intValue);
+			writeOperand(out, stmt->ret.operand, varSlots, true);
+			if (stmt->ret.operand.kind == Operand_IntLiteral) {
+				fprintf(out, "\tmov\teax, %d\n", stmt->ret.operand.intValue);
 			} else {
-				u32 operandOffset = getRspOffsetForVar(varSlots, stmt->operand);
+				u32 operandOffset = getRspOffsetForVar(varSlots, stmt->ret.operand);
 				fprintf(out, "\tmov\teax, dword ptr [rsp + %d]\n", operandOffset);
 			}
+		} else if (stmt->kind == Stmt_MoveZeroExtend) {
+			writeInstruction2Operands(out, varSlots, "movzx", stmt->assign.dest, stmt->assign.operands[0]);
+		} else if (stmt->kind == Stmt_Compare) {
+			writeInstruction2Operands(out, varSlots, "cmp", stmt->cmp.operands[0], stmt->cmp.operands[1]);
+		} else if (stmt->kind == Stmt_Label) {
+			fprintf(out, ".L%d:\n", stmt->label.labelNum);
 		} else {
-			assert(false);
+			const char* jumpInst = getJumpInstIfPossible(stmt->kind);
+			if (jumpInst != NULL) {
+				fprintf(out, "\t%s\t.L%d\n", jumpInst, stmt->jump.labelNum);
+			} else {
+				assert(false);
+			}
 		}
 	}
 	fprintf(out, "\tadd\trsp, %d\n", varSlots.slotsSpace);
@@ -387,19 +458,28 @@ void copyNodeString(SourceCodeData sourceData, TSNode node, char* dest) {
 Operand nextTemporaryVar(VisitData* data) {
 	data->tempCount++;
 	return {
-		.kind = OperandKind_TemporaryVar,
+		.kind = Operand_TemporaryVar,
 		.tempNum = data->tempCount,
 	};
 }
 
-Operand saveLiteralToVar(VisitData* data, Operand literal) {
-	Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-	stmt->kind = StmtKind_Assignment;
-	stmt->op = Operator_Assignment;
-	stmt->dest = nextTemporaryVar(data);
-	stmt->operands[0] = literal;
-	addStmt(data->funcBody, stmt);
-	return stmt->dest;
+u32 nextLabelNum(VisitData* data) {
+	data->labelCount++;
+	return data->labelCount;
+}
+
+Operand saveToVarIfLiteral(VisitData* data, Operand literal) {
+	if (literal.kind == Operand_IntLiteral) {
+		Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+		stmt->kind = Stmt_Assignment;
+		stmt->assign.op = Operator_Assignment;
+		stmt->assign.dest = nextTemporaryVar(data);
+		stmt->assign.operands[0] = literal;
+		addStmt(data->funcBody, stmt);
+		return stmt->assign.dest;
+	} else {
+		return literal;
+	}
 }
 
 Operand visitExpr(VisitData* data, TSNode node) {
@@ -409,13 +489,11 @@ Operand visitExpr(VisitData* data, TSNode node) {
 		copyNodeString(data->sourceCodeData, node, buf);
 		int literal = atoi(buf);
 		return {
-			.kind = OperandKind_IntLiteral,
+			.kind = Operand_IntLiteral,
 			.intValue = literal
 		};
 	} else if (nodeSymbol == sym_binary_expression) {
 		assert(ts_node_child_count(node) == 3);
-		Operand left = visitExpr(data, ts_node_child(node, 0));
-		Operand right = visitExpr(data, ts_node_child(node, 2));
 		Operator op;
 		switch (ts_node_symbol(ts_node_child(node, 1))) {
 			case anon_sym_PLUS:
@@ -430,46 +508,142 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			case anon_sym_SLASH:
 				op = Operator_Div;
 				break;
+			case anon_sym_AMP_AMP:
+				op = Operator_LogicalAnd;
+				break;
 			default:
 				break;
 		}
-		Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-		stmt->kind = StmtKind_Assignment;
-		stmt->op = op;
-		stmt->dest = nextTemporaryVar(data);
-		stmt->operands[0] = left;
-		if (op == Operator_Div && right.kind == OperandKind_IntLiteral) {
-			// For divide operation, save the literal to a stack location.
-			stmt->operands[1] = saveLiteralToVar(data, right);
+		if (op == Operator_LogicalAnd) {
+			Operand left = visitExpr(data, ts_node_child(node, 0));
+			left = saveToVarIfLiteral(data, left);
+			Stmt* cmp = arenaPushStructZero(data->arena, Stmt);
+			cmp->kind = Stmt_Compare;
+			cmp->cmp.operands[0] = left;
+			cmp->cmp.operands[1] = {
+				.kind = Operand_IntLiteral,
+				.tempNum = 0
+			};
+			addStmt(data->funcBody, cmp);
+
+			u32 falseLabelNum = nextLabelNum(data); 
+			Stmt* je1 = arenaPushStructZero(data->arena, Stmt);
+			je1->kind = Stmt_JumpEq;
+			je1->jump.labelNum = falseLabelNum;
+			addStmt(data->funcBody, je1);
+
+			Operand right = visitExpr(data, ts_node_child(node, 2));
+			right = saveToVarIfLiteral(data, right);
+			Stmt* cmp2 = arenaPushStructZero(data->arena, Stmt);
+			cmp2->kind = Stmt_Compare;
+			cmp2->cmp.operands[0] = right;
+			cmp2->cmp.operands[1] = {
+				.kind = Operand_IntLiteral,
+				.tempNum = 0
+			};
+			addStmt(data->funcBody, cmp2);
+
+			Stmt* je2 = arenaPushStructZero(data->arena, Stmt);
+			je2->kind = Stmt_JumpEq;
+			je2->jump.labelNum = falseLabelNum;
+			addStmt(data->funcBody, je2);
+
+			Stmt* movTrue = arenaPushStructZero(data->arena, Stmt);
+			movTrue->kind = Stmt_Assignment;
+			movTrue->assign.op = Operator_Assignment;
+			movTrue->assign.dest.kind = Operand_Reg;
+			movTrue->assign.dest.reg = Reg_Eax;
+			movTrue->assign.operands[0] = {
+				.kind = Operand_IntLiteral,
+				.intValue = 1
+			};
+			addStmt(data->funcBody, movTrue);
+
+			u32 endLabelNum = nextLabelNum(data);
+			Stmt* jumpEnd = arenaPushStructZero(data->arena, Stmt);
+			jumpEnd->kind = Stmt_Jump;
+			jumpEnd->jump.labelNum = endLabelNum;
+			addStmt(data->funcBody, jumpEnd);
+
+			Stmt* falseLabel = arenaPushStructZero(data->arena, Stmt);
+			falseLabel->kind = Stmt_Label;
+			falseLabel->label.labelNum = falseLabelNum;
+			addStmt(data->funcBody, falseLabel);
+
+			Stmt* movFalse = arenaPushStructZero(data->arena, Stmt);
+			movFalse->kind = Stmt_Assignment;
+			movFalse->assign.op = Operator_Assignment;
+			movFalse->assign.dest.kind = Operand_Reg;
+			movFalse->assign.dest.reg = Reg_Eax;
+			movFalse->assign.operands[0] = {
+				.kind = Operand_IntLiteral,
+				.intValue = 0
+			};
+			addStmt(data->funcBody, movFalse);
+
+			Stmt* endLabel = arenaPushStructZero(data->arena, Stmt);
+			endLabel->kind = Stmt_Label;
+			endLabel->label.labelNum = endLabelNum;
+			addStmt(data->funcBody, endLabel);
+
+			Stmt* movzx = arenaPushStructZero(data->arena, Stmt);
+			movzx->kind = Stmt_MoveZeroExtend;
+			movzx->assign.dest.kind = Operand_Reg;
+			movzx->assign.dest.reg = Reg_Eax;
+			movzx->assign.operands[0].kind = Operand_Reg;
+			movzx->assign.operands[0].reg = Reg_Al;
+			addStmt(data->funcBody, movzx);
+
+			Stmt* finalMove = arenaPushStructZero(data->arena, Stmt);
+			finalMove->kind = Stmt_Assignment;
+			finalMove->assign.op = Operator_Assignment;
+			finalMove->assign.dest = nextTemporaryVar(data);
+			finalMove->assign.operands[0] = {
+				.kind = Operand_Reg,
+				.reg = Reg_Eax
+			};
+			addStmt(data->funcBody, finalMove);
+			return finalMove->assign.dest;
 		} else {
-			stmt->operands[1] = right;
+			Operand left = visitExpr(data, ts_node_child(node, 0));
+			Operand right = visitExpr(data, ts_node_child(node, 2));
+			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+			stmt->kind = Stmt_Assignment;
+			stmt->assign.op = op;
+			stmt->assign.dest = nextTemporaryVar(data);
+			if (op == Operator_Div) {
+				// For divide operation, save the literal to a stack location.
+				stmt->assign.operands[0] = left;
+				stmt->assign.operands[1] = saveToVarIfLiteral(data, right);
+			} else {
+				stmt->assign.operands[0] = left;
+				stmt->assign.operands[1] = right;
+			}
+			addStmt(data->funcBody, stmt);
+			return stmt->assign.dest;
 		}
-		addStmt(data->funcBody, stmt);
-		return stmt->dest;
 	} else if (nodeSymbol == sym_unary_expression) {
 		assert(ts_node_child_count(node) == 2);
 		TSSymbol firstChildSymbol = ts_node_symbol(ts_node_child(node, 0));
 		if (firstChildSymbol == anon_sym_DASH) {
 			Operand inner = visitExpr(data, ts_node_child(node, 1));
 			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-			stmt->kind = StmtKind_Assignment;
-			stmt->op = Operator_Negate;
-			stmt->dest = nextTemporaryVar(data);
-			stmt->operands[0] = inner;
+			stmt->kind = Stmt_Assignment;
+			stmt->assign.op = Operator_Negate;
+			stmt->assign.dest = nextTemporaryVar(data);
+			stmt->assign.operands[0] = inner;
 			addStmt(data->funcBody, stmt);
-			return stmt->dest;
+			return stmt->assign.dest;
 		} else if (firstChildSymbol == anon_sym_BANG) {
 			Operand inner = visitExpr(data, ts_node_child(node, 1));
-			if (inner.kind == OperandKind_IntLiteral) {
-				inner = saveLiteralToVar(data, inner);
-			}
+			inner = saveToVarIfLiteral(data, inner);
 			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-			stmt->kind = StmtKind_Assignment;
-			stmt->op = Operator_LogicalNot;
-			stmt->dest = nextTemporaryVar(data);
-			stmt->operands[0] = inner;
+			stmt->kind = Stmt_Assignment;
+			stmt->assign.op = Operator_LogicalNot;
+			stmt->assign.dest = nextTemporaryVar(data);
+			stmt->assign.operands[0] = inner;
 			addStmt(data->funcBody, stmt);
-			return stmt->dest;
+			return stmt->assign.dest;
 		} else {
 			assert(false); // Unimplement unary expression.
 		}
@@ -488,8 +662,8 @@ void visitBody(VisitData* data, TSNode node) {
 			TSNode exprNode = ts_node_named_child(child, 0);
 			Operand expr = visitExpr(data, exprNode);
 			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-			stmt->kind = StmtKind_Return;
-			stmt->operand = expr;
+			stmt->kind = Stmt_Return;
+			stmt->ret.operand = expr;
 			addStmt(data->funcBody, stmt);
 		} else if (ts_node_symbol(child) == sym_assignment_expression) {
 			// handle assignment.
@@ -589,11 +763,11 @@ int main(int argc, char** argv) {
 	SourceCodeData sourceCodeData;
 	sourceCodeData.source = sourceCode;
 	sourceCodeData.lineTable = lineTable;
-	VisitData visitData = {};
-	visitData.isNegate = false;
-	visitData.arena = &arena;
-	visitData.funcBody = arenaPushStructZero(&arena, FuncBody);
-	visitData.sourceCodeData = sourceCodeData;
+	VisitData visitData = {
+		.arena = &arena,
+		.funcBody = arenaPushStructZero(&arena, FuncBody),
+		.sourceCodeData = sourceCodeData,
+	};
 
 	visitRoot(&visitData, ts_tree_root_node(tree));
 

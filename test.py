@@ -16,7 +16,7 @@ for source in os.listdir('test'):
         our_exe = source + '.exe'
         clang_exe = source + '.clang.exe'
         subprocess.run([our_compiler_path, source, '-o', our_exe])
-        subprocess.run(['clang.exe', source, '-o', clang_exe])
+        subprocess.run(['clang.exe', '-Wno-constant-logical-operand', source, '-o', clang_exe])
         our_result = subprocess.run([our_exe])
         clang_result = subprocess.run([clang_exe])
         if our_result.returncode == clang_result.returncode:
