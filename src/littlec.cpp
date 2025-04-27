@@ -55,6 +55,12 @@ enum Operator {
 	Operator_LogicalNot,
 	Operator_LogicalAnd,
 	Operator_LogicalOr,
+	Operator_Equal,
+	Operator_NotEqual,
+	Operator_Greater,
+	Operator_GreaterEqual,
+	Operator_Less,
+	Operator_LessEqual,
 };
 
 struct Stmt {
@@ -346,6 +352,19 @@ void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 				fprintf(out, "\tand\tal, 1\n");
 				fprintf(out, "\tmovzx\teax, al\n");
 				writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
+			} else if (stmt->assign.op == Operator_Equal || 
+					stmt->assign.op == Operator_NotEqual) {
+				fprintf(out, "\tmov\teax, ");
+				writeOperand(out, stmt->assign.operands[0], varSlots, true);
+				fprintf(out, "\tcmp\teax, ");
+				writeOperand(out, stmt->assign.operands[1], varSlots, true);
+				if (stmt->assign.op == Operator_Equal) {
+					fprintf(out, "\tsete\tal\n");
+				} else {
+					fprintf(out, "\tsetne\tal\n");
+				}
+				fprintf(out, "\tmovzx\teax, al\n");
+				writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
 			} else if (stmt->assign.op == Operator_LogicalAnd) {
 				assert(false); // We should not get logical and at this point.
 			} else {
@@ -519,7 +538,8 @@ Operand visitExpr(VisitData* data, TSNode node) {
 	} else if (nodeSymbol == sym_binary_expression) {
 		assert(ts_node_child_count(node) == 3);
 		Operator op;
-		switch (ts_node_symbol(ts_node_child(node, 1))) {
+		TSSymbol opSymbol = ts_node_symbol(ts_node_child(node, 1));
+		switch (opSymbol) {
 			case anon_sym_PLUS:
 				op = Operator_Plus;
 				break;
@@ -538,7 +558,26 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			case anon_sym_PIPE_PIPE:
 				op = Operator_LogicalOr;
 				break;
+			case anon_sym_EQ_EQ:
+				op = Operator_Equal;
+				break;
+			case anon_sym_BANG_EQ:
+				op = Operator_NotEqual;
+				break;
+			case anon_sym_GT:
+				op = Operator_Greater;
+				break;
+			case anon_sym_GT_EQ:
+				op = Operator_GreaterEqual;
+				break;
+			case anon_sym_LT:
+				op = Operator_Less;
+				break;
+			case anon_sym_LT_EQ:
+				op = Operator_LessEqual;
+				break;
 			default:
+				fprintf(stderr, "Wrong operation symbol %d\n", opSymbol);
 				break;
 		}
 		if (op == Operator_LogicalAnd) {
@@ -673,6 +712,9 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			if (op == Operator_Div) {
 				// For divide operation, save the literal to a stack location.
 				stmt->assign.operands[0] = left;
+				stmt->assign.operands[1] = saveToVarIfLiteral(data, right);
+			} else if (op == Operator_Equal || op == Operator_Equal) {
+				stmt->assign.operands[0] = saveToVarIfLiteral(data, left);
 				stmt->assign.operands[1] = saveToVarIfLiteral(data, right);
 			} else {
 				stmt->assign.operands[0] = left;
