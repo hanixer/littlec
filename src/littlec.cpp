@@ -120,6 +120,376 @@ void addStmt(FuncBody* body, Stmt* stmt) {
 	}
 }
 
+u32 pointToFlatIndex(LineTable lineTable, TSPoint point) {
+	return lineTable.linesOffsets[point.row] + point.column;
+}
+
+bool nodeContentEqualsString(SourceCodeData data, TSNode node, const char* string) {
+	TSPoint pointStart = ts_node_start_point(node);
+	TSPoint pointEnd = ts_node_end_point(node);
+	u32 start = pointToFlatIndex(data.lineTable, pointStart);
+	u32 end = pointToFlatIndex(data.lineTable, pointEnd);
+	u32 i = start;
+	u32 j = 0;
+	for (; i < end && string[j] != 0; i++, j++) {
+		if (data.source[i] != string[j]) {
+			return false;
+		}
+	}
+	if (i < end) {
+		return false;
+	}
+	return true;
+}
+
+bool isMain(SourceCodeData data, TSNode node) {
+	if (strcmp(ts_node_type(node), "function_definition") == 0) { 
+		TSNode declarator1 = ts_node_child_by_field_id(node, field_declarator);
+		if (!ts_node_is_null(declarator1)) {
+			TSNode declarator2 = ts_node_child_by_field_id(declarator1, field_declarator);
+			if (!ts_node_is_null(declarator2)) {
+				TSPoint start = ts_node_start_point(declarator2);
+				TSPoint end = ts_node_end_point(declarator2);
+				if (nodeContentEqualsString(data, declarator2, "main")) {
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+void copyNodeString(SourceCodeData sourceData, TSNode node, char* dest) {
+	u32 start = pointToFlatIndex(sourceData.lineTable, ts_node_start_point(node));
+	u32 end = pointToFlatIndex(sourceData.lineTable, ts_node_end_point(node));
+	copyString(sourceData.source + start, dest, end - start);
+}
+
+Operand nextTemporaryVar(VisitData* data) {
+	data->tempCount++;
+	return {
+		.kind = Operand_TemporaryVar,
+		.tempNum = data->tempCount,
+	};
+}
+
+u32 nextLabelNum(VisitData* data) {
+	data->labelCount++;
+	return data->labelCount;
+}
+
+Operand saveToVarIfLiteral(VisitData* data, Operand literal) {
+	if (literal.kind == Operand_IntLiteral) {
+		Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+		stmt->kind = Stmt_Assignment;
+		stmt->assign.op = Operator_Assignment;
+		stmt->assign.dest = nextTemporaryVar(data);
+		stmt->assign.operands[0] = literal;
+		addStmt(data->funcBody, stmt);
+		return stmt->assign.dest;
+	} else {
+		return literal;
+	}
+}
+
+Stmt* createCompareToConstant(VisitData* data, Operand operand, int constant) {
+	Stmt* cmp = arenaPushStructZero(data->arena, Stmt);
+	cmp->kind = Stmt_Compare;
+	cmp->cmp.operands[0] = operand;
+	cmp->cmp.operands[1] = {
+		.kind = Operand_IntLiteral,
+		.intValue = constant
+	};
+	return cmp;
+}
+
+Stmt* createAssignConstantToReg(VisitData* data, Reg reg, int constant) {
+	Stmt* mov = arenaPushStructZero(data->arena, Stmt);
+	mov->kind = Stmt_Assignment;
+	mov->assign.op = Operator_Assignment;
+	mov->assign.dest.kind = Operand_Reg;
+	mov->assign.dest.reg = Reg_Eax;
+	mov->assign.operands[0] = {
+		.kind = Operand_IntLiteral,
+		.intValue = constant
+	};
+	return mov;
+}
+
+bool isComparisonOp(Operator op) {
+	switch (op) {
+		case Operator_Equal:
+		case Operator_NotEqual:
+		case Operator_Less:
+		case Operator_LessEqual:
+		case Operator_Greater:
+		case Operator_GreaterEqual:
+			return true;
+		default:
+			return false;
+
+	}
+}
+
+Operand visitExpr(VisitData* data, TSNode node) {
+	TSSymbol nodeSymbol = ts_node_symbol(node);
+	if (nodeSymbol == sym_number_literal) {
+		char buf[256] = {};
+		copyNodeString(data->sourceCodeData, node, buf);
+		int literal = atoi(buf);
+		return {
+			.kind = Operand_IntLiteral,
+			.intValue = literal
+		};
+	} else if (nodeSymbol == sym_binary_expression) {
+		assert(ts_node_child_count(node) == 3);
+		Operator op;
+		TSSymbol opSymbol = ts_node_symbol(ts_node_child(node, 1));
+		switch (opSymbol) {
+			case anon_sym_PLUS:
+				op = Operator_Plus;
+				break;
+			case anon_sym_DASH:
+				op = Operator_Minus;
+				break;
+			case anon_sym_STAR:
+				op = Operator_Mult;
+				break;
+			case anon_sym_SLASH:
+				op = Operator_Div;
+				break;
+			case anon_sym_AMP_AMP:
+				op = Operator_LogicalAnd;
+				break;
+			case anon_sym_PIPE_PIPE:
+				op = Operator_LogicalOr;
+				break;
+			case anon_sym_EQ_EQ:
+				op = Operator_Equal;
+				break;
+			case anon_sym_BANG_EQ:
+				op = Operator_NotEqual;
+				break;
+			case anon_sym_GT:
+				op = Operator_Greater;
+				break;
+			case anon_sym_GT_EQ:
+				op = Operator_GreaterEqual;
+				break;
+			case anon_sym_LT:
+				op = Operator_Less;
+				break;
+			case anon_sym_LT_EQ:
+				op = Operator_LessEqual;
+				break;
+			default:
+				fprintf(stderr, "Wrong operation symbol %d\n", opSymbol);
+				break;
+		}
+		if (op == Operator_LogicalAnd) {
+			Operand left = visitExpr(data, ts_node_child(node, 0));
+			left = saveToVarIfLiteral(data, left);
+			addStmt(data->funcBody, createCompareToConstant(data, left, 0));
+
+			u32 falseLabelNum = nextLabelNum(data); 
+			Stmt* je1 = arenaPushStructZero(data->arena, Stmt);
+			je1->kind = Stmt_JumpEq;
+			je1->jump.labelNum = falseLabelNum;
+			addStmt(data->funcBody, je1);
+
+			Operand right = visitExpr(data, ts_node_child(node, 2));
+			right = saveToVarIfLiteral(data, right);
+			addStmt(data->funcBody, createCompareToConstant(data, right, 0));
+
+			Stmt* je2 = arenaPushStructZero(data->arena, Stmt);
+			je2->kind = Stmt_JumpEq;
+			je2->jump.labelNum = falseLabelNum;
+			addStmt(data->funcBody, je2);
+
+			addStmt(data->funcBody, createAssignConstantToReg(data, Reg_Eax, 1));
+
+			u32 endLabelNum = nextLabelNum(data);
+			Stmt* jumpEnd = arenaPushStructZero(data->arena, Stmt);
+			jumpEnd->kind = Stmt_Jump;
+			jumpEnd->jump.labelNum = endLabelNum;
+			addStmt(data->funcBody, jumpEnd);
+
+			Stmt* falseLabel = arenaPushStructZero(data->arena, Stmt);
+			falseLabel->kind = Stmt_Label;
+			falseLabel->label.labelNum = falseLabelNum;
+			addStmt(data->funcBody, falseLabel);
+
+			addStmt(data->funcBody, createAssignConstantToReg(data, Reg_Eax, 0));
+
+			Stmt* endLabel = arenaPushStructZero(data->arena, Stmt);
+			endLabel->kind = Stmt_Label;
+			endLabel->label.labelNum = endLabelNum;
+			addStmt(data->funcBody, endLabel);
+
+			Stmt* movzx = arenaPushStructZero(data->arena, Stmt);
+			movzx->kind = Stmt_MoveZeroExtend;
+			movzx->assign.dest.kind = Operand_Reg;
+			movzx->assign.dest.reg = Reg_Eax;
+			movzx->assign.operands[0].kind = Operand_Reg;
+			movzx->assign.operands[0].reg = Reg_Al;
+			addStmt(data->funcBody, movzx);
+
+			Stmt* finalMove = arenaPushStructZero(data->arena, Stmt);
+			finalMove->kind = Stmt_Assignment;
+			finalMove->assign.op = Operator_Assignment;
+			finalMove->assign.dest = nextTemporaryVar(data);
+			finalMove->assign.operands[0] = {
+				.kind = Operand_Reg,
+				.reg = Reg_Eax
+			};
+			addStmt(data->funcBody, finalMove);
+			return finalMove->assign.dest;
+		} else if (op == Operator_LogicalOr) {
+			Operand left = visitExpr(data, ts_node_child(node, 0));
+			left = saveToVarIfLiteral(data, left);
+			addStmt(data->funcBody, createCompareToConstant(data, left, 0));
+
+			u32 trueLabelNum = nextLabelNum(data);
+			Stmt* jne = arenaPushStructZero(data->arena, Stmt);
+			jne->kind = Stmt_JumpNotEq;
+			jne->jump.labelNum = trueLabelNum;
+			addStmt(data->funcBody, jne);
+
+			Operand right = visitExpr(data, ts_node_child(node, 2));
+			right = saveToVarIfLiteral(data, right);
+			addStmt(data->funcBody, createCompareToConstant(data, right, 0));
+
+			u32 falseLabelNum = nextLabelNum(data);
+			Stmt* je = arenaPushStructZero(data->arena, Stmt);
+			je->kind = Stmt_JumpEq;
+			je->jump.labelNum = falseLabelNum;
+			addStmt(data->funcBody, je);
+
+			Stmt* trueLabel = arenaPushStructZero(data->arena, Stmt);
+			trueLabel->kind = Stmt_Label;
+			trueLabel->label.labelNum = trueLabelNum;
+			addStmt(data->funcBody, trueLabel);
+
+			addStmt(data->funcBody, createAssignConstantToReg(data, Reg_Eax, 1));
+
+			u32 endLabelNum = nextLabelNum(data);
+			Stmt* jump = arenaPushStructZero(data->arena, Stmt);
+			jump->kind = Stmt_Jump;
+			jump->jump.labelNum = endLabelNum;
+			addStmt(data->funcBody, jump);
+
+			Stmt* falseLabel = arenaPushStructZero(data->arena, Stmt);
+			falseLabel->kind = Stmt_Label;
+			falseLabel->label.labelNum = falseLabelNum;
+			addStmt(data->funcBody, falseLabel);
+
+			addStmt(data->funcBody, createAssignConstantToReg(data, Reg_Eax, 0));
+
+			Stmt* endLabel = arenaPushStructZero(data->arena, Stmt);
+			endLabel->kind = Stmt_Label;
+			endLabel->label.labelNum = endLabelNum;
+			addStmt(data->funcBody, endLabel);
+
+			Stmt* movzx = arenaPushStructZero(data->arena, Stmt);
+			movzx->kind = Stmt_MoveZeroExtend;
+			movzx->assign.dest.kind = Operand_Reg;
+			movzx->assign.dest.reg = Reg_Eax;
+			movzx->assign.operands[0].kind = Operand_Reg;
+			movzx->assign.operands[0].reg = Reg_Al;
+			addStmt(data->funcBody, movzx);
+
+			Stmt* finalMove = arenaPushStructZero(data->arena, Stmt);
+			finalMove->kind = Stmt_Assignment;
+			finalMove->assign.op = Operator_Assignment;
+			finalMove->assign.dest = nextTemporaryVar(data);
+			finalMove->assign.operands[0] = {
+				.kind = Operand_Reg,
+				.reg = Reg_Eax
+			};
+			addStmt(data->funcBody, finalMove);
+			return finalMove->assign.dest;
+		} else {
+			Operand left = visitExpr(data, ts_node_child(node, 0));
+			Operand right = visitExpr(data, ts_node_child(node, 2));
+			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+			stmt->kind = Stmt_Assignment;
+			stmt->assign.op = op;
+			stmt->assign.dest = nextTemporaryVar(data);
+			if (op == Operator_Div) {
+				// For divide operation, save the literal to a stack location.
+				stmt->assign.operands[0] = left;
+				stmt->assign.operands[1] = saveToVarIfLiteral(data, right);
+			} else if (isComparisonOp(op)) {
+				stmt->assign.operands[0] = saveToVarIfLiteral(data, left);
+				stmt->assign.operands[1] = saveToVarIfLiteral(data, right);
+			} else {
+				stmt->assign.operands[0] = left;
+				stmt->assign.operands[1] = right;
+			}
+			addStmt(data->funcBody, stmt);
+			return stmt->assign.dest;
+		}
+	} else if (nodeSymbol == sym_unary_expression) {
+		assert(ts_node_child_count(node) == 2);
+		TSSymbol firstChildSymbol = ts_node_symbol(ts_node_child(node, 0));
+		if (firstChildSymbol == anon_sym_DASH) {
+			Operand inner = visitExpr(data, ts_node_child(node, 1));
+			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+			stmt->kind = Stmt_Assignment;
+			stmt->assign.op = Operator_Negate;
+			stmt->assign.dest = nextTemporaryVar(data);
+			stmt->assign.operands[0] = inner;
+			addStmt(data->funcBody, stmt);
+			return stmt->assign.dest;
+		} else if (firstChildSymbol == anon_sym_BANG) {
+			Operand inner = visitExpr(data, ts_node_child(node, 1));
+			inner = saveToVarIfLiteral(data, inner);
+			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+			stmt->kind = Stmt_Assignment;
+			stmt->assign.op = Operator_LogicalNot;
+			stmt->assign.dest = nextTemporaryVar(data);
+			stmt->assign.operands[0] = inner;
+			addStmt(data->funcBody, stmt);
+			return stmt->assign.dest;
+		} else {
+			assert(false); // Unimplement unary expression.
+		}
+	} else if (nodeSymbol == sym_parenthesized_expression) {
+		return visitExpr(data, ts_node_named_child(node, 0));
+	}
+	return {};
+}
+
+void visitBody(VisitData* data, TSNode node) {
+	for (u32 i = 0; i < ts_node_named_child_count(node); i++) {
+		TSNode child = ts_node_named_child(node, i);
+		if (ts_node_symbol(child) == sym_return_statement) {
+			// handle return.
+			assert(ts_node_named_child_count(child) == 1);
+			TSNode exprNode = ts_node_named_child(child, 0);
+			Operand expr = visitExpr(data, exprNode);
+			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+			stmt->kind = Stmt_Return;
+			stmt->ret.operand = expr;
+			addStmt(data->funcBody, stmt);
+		} else if (ts_node_symbol(child) == sym_assignment_expression) {
+			// handle assignment.
+		}
+	}
+}
+
+void visitRoot(VisitData* data, TSNode node) {
+	for (int i = 0; i < ts_node_named_child_count(node); i++) {
+		TSNode child = ts_node_named_child(node, i);
+		if (isMain(data->sourceCodeData, child)) {
+			TSNode body = ts_node_child_by_field_id(child, field_body);
+			if (!ts_node_is_null(body)) {
+				visitBody(data, body);
+			}
+		}
+	}
+}
+
 void findAndExecuteClang(Arena* arena, char* asmFile, char* outputFile) {
 	DWORD size = GetEnvironmentVariableA("PATH", NULL, 0) + 1;
 	TemproraryMemory temporary = beginTemporaryMemory(arena);
@@ -319,6 +689,27 @@ const char* getJumpInstIfPossible(StmtKind kind) {
 	}
 }
 
+const char* getSetFlagInstForComparison(Operator op) {
+	switch (op) {
+		case Operator_Equal:
+			return "sete";
+		case Operator_NotEqual:
+			return "setne";
+		case Operator_Less:
+			return "setl";
+		case Operator_LessEqual:
+			return "setle";
+		case Operator_Greater:
+			return "setg";
+		case Operator_GreaterEqual:
+			return "setge";
+		default:
+			fprintf(stderr, "Cannot find comparison instruction for op %d\n", op);
+			assert(false);
+			return "invlidInstru";
+	}
+}
+
 void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 	TemproraryMemory temp = beginTemporaryMemory(arena);
 	VarSlots varSlots = assignVarsToSlots(arena, funcBody);
@@ -352,17 +743,13 @@ void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 				fprintf(out, "\tand\tal, 1\n");
 				fprintf(out, "\tmovzx\teax, al\n");
 				writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
-			} else if (stmt->assign.op == Operator_Equal || 
-					stmt->assign.op == Operator_NotEqual) {
+			} else if (isComparisonOp(stmt->assign.op)) {
 				fprintf(out, "\tmov\teax, ");
 				writeOperand(out, stmt->assign.operands[0], varSlots, true);
 				fprintf(out, "\tcmp\teax, ");
 				writeOperand(out, stmt->assign.operands[1], varSlots, true);
-				if (stmt->assign.op == Operator_Equal) {
-					fprintf(out, "\tsete\tal\n");
-				} else {
-					fprintf(out, "\tsetne\tal\n");
-				}
+				const char* inst = getSetFlagInstForComparison(stmt->assign.op);
+				fprintf(out, "\t%s\tal\n", inst);
 				fprintf(out, "\tmovzx\teax, al\n");
 				writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
 			} else if (stmt->assign.op == Operator_LogicalAnd) {
@@ -418,370 +805,6 @@ void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 void printUsage(char** argv) {
 	printf("Usage:\n");
 	printf("%s source.c -o output\n", argv[0]);
-}
-
-void visitTSNode(TSNode node) {
-	printf("Visiting node type: %s\n", ts_node_type(node));
-	printf("String: %s\n",	ts_node_string(node));
-	for (int i = 0; i < ts_node_named_child_count(node); i++) {
-		TSNode child = ts_node_named_child(node, i);
-		visitTSNode(child);
-	}
-}
-
-u32 pointToFlatIndex(LineTable lineTable, TSPoint point) {
-	return lineTable.linesOffsets[point.row] + point.column;
-}
-
-bool nodeContentEqualsString(SourceCodeData data, TSNode node, const char* string) {
-	TSPoint pointStart = ts_node_start_point(node);
-	TSPoint pointEnd = ts_node_end_point(node);
-	u32 start = pointToFlatIndex(data.lineTable, pointStart);
-	u32 end = pointToFlatIndex(data.lineTable, pointEnd);
-	u32 i = start;
-	u32 j = 0;
-	for (; i < end && string[j] != 0; i++, j++) {
-		if (data.source[i] != string[j]) {
-			return false;
-		}
-	}
-	if (i < end) {
-		return false;
-	}
-	return true;
-}
-
-bool isMain(SourceCodeData data, TSNode node) {
-	if (strcmp(ts_node_type(node), "function_definition") == 0) { 
-		TSNode declarator1 = ts_node_child_by_field_id(node, field_declarator);
-		if (!ts_node_is_null(declarator1)) {
-			TSNode declarator2 = ts_node_child_by_field_id(declarator1, field_declarator);
-			if (!ts_node_is_null(declarator2)) {
-				TSPoint start = ts_node_start_point(declarator2);
-				TSPoint end = ts_node_end_point(declarator2);
-				if (nodeContentEqualsString(data, declarator2, "main")) {
-					return true;
-				}
-			}
-		}
-	}
-	return false;
-}
-
-void copyNodeString(SourceCodeData sourceData, TSNode node, char* dest) {
-	u32 start = pointToFlatIndex(sourceData.lineTable, ts_node_start_point(node));
-	u32 end = pointToFlatIndex(sourceData.lineTable, ts_node_end_point(node));
-	copyString(sourceData.source + start, dest, end - start);
-}
-
-Operand nextTemporaryVar(VisitData* data) {
-	data->tempCount++;
-	return {
-		.kind = Operand_TemporaryVar,
-		.tempNum = data->tempCount,
-	};
-}
-
-u32 nextLabelNum(VisitData* data) {
-	data->labelCount++;
-	return data->labelCount;
-}
-
-Operand saveToVarIfLiteral(VisitData* data, Operand literal) {
-	if (literal.kind == Operand_IntLiteral) {
-		Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-		stmt->kind = Stmt_Assignment;
-		stmt->assign.op = Operator_Assignment;
-		stmt->assign.dest = nextTemporaryVar(data);
-		stmt->assign.operands[0] = literal;
-		addStmt(data->funcBody, stmt);
-		return stmt->assign.dest;
-	} else {
-		return literal;
-	}
-}
-
-Stmt* createCompareToConstant(VisitData* data, Operand operand, int constant) {
-	Stmt* cmp = arenaPushStructZero(data->arena, Stmt);
-	cmp->kind = Stmt_Compare;
-	cmp->cmp.operands[0] = operand;
-	cmp->cmp.operands[1] = {
-		.kind = Operand_IntLiteral,
-		.intValue = constant
-	};
-	return cmp;
-}
-
-Stmt* createAssignConstantToReg(VisitData* data, Reg reg, int constant) {
-	Stmt* mov = arenaPushStructZero(data->arena, Stmt);
-	mov->kind = Stmt_Assignment;
-	mov->assign.op = Operator_Assignment;
-	mov->assign.dest.kind = Operand_Reg;
-	mov->assign.dest.reg = Reg_Eax;
-	mov->assign.operands[0] = {
-		.kind = Operand_IntLiteral,
-		.intValue = constant
-	};
-	return mov;
-}
-
-Operand visitExpr(VisitData* data, TSNode node) {
-	TSSymbol nodeSymbol = ts_node_symbol(node);
-	if (nodeSymbol == sym_number_literal) {
-		char buf[256] = {};
-		copyNodeString(data->sourceCodeData, node, buf);
-		int literal = atoi(buf);
-		return {
-			.kind = Operand_IntLiteral,
-			.intValue = literal
-		};
-	} else if (nodeSymbol == sym_binary_expression) {
-		assert(ts_node_child_count(node) == 3);
-		Operator op;
-		TSSymbol opSymbol = ts_node_symbol(ts_node_child(node, 1));
-		switch (opSymbol) {
-			case anon_sym_PLUS:
-				op = Operator_Plus;
-				break;
-			case anon_sym_DASH:
-				op = Operator_Minus;
-				break;
-			case anon_sym_STAR:
-				op = Operator_Mult;
-				break;
-			case anon_sym_SLASH:
-				op = Operator_Div;
-				break;
-			case anon_sym_AMP_AMP:
-				op = Operator_LogicalAnd;
-				break;
-			case anon_sym_PIPE_PIPE:
-				op = Operator_LogicalOr;
-				break;
-			case anon_sym_EQ_EQ:
-				op = Operator_Equal;
-				break;
-			case anon_sym_BANG_EQ:
-				op = Operator_NotEqual;
-				break;
-			case anon_sym_GT:
-				op = Operator_Greater;
-				break;
-			case anon_sym_GT_EQ:
-				op = Operator_GreaterEqual;
-				break;
-			case anon_sym_LT:
-				op = Operator_Less;
-				break;
-			case anon_sym_LT_EQ:
-				op = Operator_LessEqual;
-				break;
-			default:
-				fprintf(stderr, "Wrong operation symbol %d\n", opSymbol);
-				break;
-		}
-		if (op == Operator_LogicalAnd) {
-			Operand left = visitExpr(data, ts_node_child(node, 0));
-			left = saveToVarIfLiteral(data, left);
-			addStmt(data->funcBody, createCompareToConstant(data, left, 0));
-
-			u32 falseLabelNum = nextLabelNum(data); 
-			Stmt* je1 = arenaPushStructZero(data->arena, Stmt);
-			je1->kind = Stmt_JumpEq;
-			je1->jump.labelNum = falseLabelNum;
-			addStmt(data->funcBody, je1);
-
-			Operand right = visitExpr(data, ts_node_child(node, 2));
-			right = saveToVarIfLiteral(data, right);
-			addStmt(data->funcBody, createCompareToConstant(data, right, 0));
-
-			Stmt* je2 = arenaPushStructZero(data->arena, Stmt);
-			je2->kind = Stmt_JumpEq;
-			je2->jump.labelNum = falseLabelNum;
-			addStmt(data->funcBody, je2);
-
-			addStmt(data->funcBody, createAssignConstantToReg(data, Reg_Eax, 1));
-
-			u32 endLabelNum = nextLabelNum(data);
-			Stmt* jumpEnd = arenaPushStructZero(data->arena, Stmt);
-			jumpEnd->kind = Stmt_Jump;
-			jumpEnd->jump.labelNum = endLabelNum;
-			addStmt(data->funcBody, jumpEnd);
-
-			Stmt* falseLabel = arenaPushStructZero(data->arena, Stmt);
-			falseLabel->kind = Stmt_Label;
-			falseLabel->label.labelNum = falseLabelNum;
-			addStmt(data->funcBody, falseLabel);
-
-			addStmt(data->funcBody, createAssignConstantToReg(data, Reg_Eax, 0));
-
-			Stmt* endLabel = arenaPushStructZero(data->arena, Stmt);
-			endLabel->kind = Stmt_Label;
-			endLabel->label.labelNum = endLabelNum;
-			addStmt(data->funcBody, endLabel);
-
-			Stmt* movzx = arenaPushStructZero(data->arena, Stmt);
-			movzx->kind = Stmt_MoveZeroExtend;
-			movzx->assign.dest.kind = Operand_Reg;
-			movzx->assign.dest.reg = Reg_Eax;
-			movzx->assign.operands[0].kind = Operand_Reg;
-			movzx->assign.operands[0].reg = Reg_Al;
-			addStmt(data->funcBody, movzx);
-
-			Stmt* finalMove = arenaPushStructZero(data->arena, Stmt);
-			finalMove->kind = Stmt_Assignment;
-			finalMove->assign.op = Operator_Assignment;
-			finalMove->assign.dest = nextTemporaryVar(data);
-			finalMove->assign.operands[0] = {
-				.kind = Operand_Reg,
-				.reg = Reg_Eax
-			};
-			addStmt(data->funcBody, finalMove);
-			return finalMove->assign.dest;
-		} else if (op == Operator_LogicalOr) {
-			Operand left = visitExpr(data, ts_node_child(node, 0));
-			left = saveToVarIfLiteral(data, left);
-			addStmt(data->funcBody, createCompareToConstant(data, left, 0));
-
-			u32 trueLabelNum = nextLabelNum(data);
-			Stmt* jne = arenaPushStructZero(data->arena, Stmt);
-			jne->kind = Stmt_JumpNotEq;
-			jne->jump.labelNum = trueLabelNum;
-			addStmt(data->funcBody, jne);
-
-			Operand right = visitExpr(data, ts_node_child(node, 2));
-			right = saveToVarIfLiteral(data, right);
-			addStmt(data->funcBody, createCompareToConstant(data, right, 0));
-
-			u32 falseLabelNum = nextLabelNum(data);
-			Stmt* je = arenaPushStructZero(data->arena, Stmt);
-			je->kind = Stmt_JumpEq;
-			je->jump.labelNum = falseLabelNum;
-			addStmt(data->funcBody, je);
-
-			Stmt* trueLabel = arenaPushStructZero(data->arena, Stmt);
-			trueLabel->kind = Stmt_Label;
-			trueLabel->label.labelNum = trueLabelNum;
-			addStmt(data->funcBody, trueLabel);
-
-			addStmt(data->funcBody, createAssignConstantToReg(data, Reg_Eax, 1));
-
-			u32 endLabelNum = nextLabelNum(data);
-			Stmt* jump = arenaPushStructZero(data->arena, Stmt);
-			jump->kind = Stmt_Jump;
-			jump->jump.labelNum = endLabelNum;
-			addStmt(data->funcBody, jump);
-
-			Stmt* falseLabel = arenaPushStructZero(data->arena, Stmt);
-			falseLabel->kind = Stmt_Label;
-			falseLabel->label.labelNum = falseLabelNum;
-			addStmt(data->funcBody, falseLabel);
-
-			addStmt(data->funcBody, createAssignConstantToReg(data, Reg_Eax, 0));
-
-			Stmt* endLabel = arenaPushStructZero(data->arena, Stmt);
-			endLabel->kind = Stmt_Label;
-			endLabel->label.labelNum = endLabelNum;
-			addStmt(data->funcBody, endLabel);
-
-			Stmt* movzx = arenaPushStructZero(data->arena, Stmt);
-			movzx->kind = Stmt_MoveZeroExtend;
-			movzx->assign.dest.kind = Operand_Reg;
-			movzx->assign.dest.reg = Reg_Eax;
-			movzx->assign.operands[0].kind = Operand_Reg;
-			movzx->assign.operands[0].reg = Reg_Al;
-			addStmt(data->funcBody, movzx);
-
-			Stmt* finalMove = arenaPushStructZero(data->arena, Stmt);
-			finalMove->kind = Stmt_Assignment;
-			finalMove->assign.op = Operator_Assignment;
-			finalMove->assign.dest = nextTemporaryVar(data);
-			finalMove->assign.operands[0] = {
-				.kind = Operand_Reg,
-				.reg = Reg_Eax
-			};
-			addStmt(data->funcBody, finalMove);
-			return finalMove->assign.dest;
-		} else {
-			Operand left = visitExpr(data, ts_node_child(node, 0));
-			Operand right = visitExpr(data, ts_node_child(node, 2));
-			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-			stmt->kind = Stmt_Assignment;
-			stmt->assign.op = op;
-			stmt->assign.dest = nextTemporaryVar(data);
-			if (op == Operator_Div) {
-				// For divide operation, save the literal to a stack location.
-				stmt->assign.operands[0] = left;
-				stmt->assign.operands[1] = saveToVarIfLiteral(data, right);
-			} else if (op == Operator_Equal || op == Operator_Equal) {
-				stmt->assign.operands[0] = saveToVarIfLiteral(data, left);
-				stmt->assign.operands[1] = saveToVarIfLiteral(data, right);
-			} else {
-				stmt->assign.operands[0] = left;
-				stmt->assign.operands[1] = right;
-			}
-			addStmt(data->funcBody, stmt);
-			return stmt->assign.dest;
-		}
-	} else if (nodeSymbol == sym_unary_expression) {
-		assert(ts_node_child_count(node) == 2);
-		TSSymbol firstChildSymbol = ts_node_symbol(ts_node_child(node, 0));
-		if (firstChildSymbol == anon_sym_DASH) {
-			Operand inner = visitExpr(data, ts_node_child(node, 1));
-			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-			stmt->kind = Stmt_Assignment;
-			stmt->assign.op = Operator_Negate;
-			stmt->assign.dest = nextTemporaryVar(data);
-			stmt->assign.operands[0] = inner;
-			addStmt(data->funcBody, stmt);
-			return stmt->assign.dest;
-		} else if (firstChildSymbol == anon_sym_BANG) {
-			Operand inner = visitExpr(data, ts_node_child(node, 1));
-			inner = saveToVarIfLiteral(data, inner);
-			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-			stmt->kind = Stmt_Assignment;
-			stmt->assign.op = Operator_LogicalNot;
-			stmt->assign.dest = nextTemporaryVar(data);
-			stmt->assign.operands[0] = inner;
-			addStmt(data->funcBody, stmt);
-			return stmt->assign.dest;
-		} else {
-			assert(false); // Unimplement unary expression.
-		}
-	} else if (nodeSymbol == sym_parenthesized_expression) {
-		return visitExpr(data, ts_node_named_child(node, 0));
-	}
-	return {};
-}
-
-void visitBody(VisitData* data, TSNode node) {
-	for (u32 i = 0; i < ts_node_named_child_count(node); i++) {
-		TSNode child = ts_node_named_child(node, i);
-		if (ts_node_symbol(child) == sym_return_statement) {
-			// handle return.
-			assert(ts_node_named_child_count(child) == 1);
-			TSNode exprNode = ts_node_named_child(child, 0);
-			Operand expr = visitExpr(data, exprNode);
-			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-			stmt->kind = Stmt_Return;
-			stmt->ret.operand = expr;
-			addStmt(data->funcBody, stmt);
-		} else if (ts_node_symbol(child) == sym_assignment_expression) {
-			// handle assignment.
-		}
-	}
-}
-
-void visitRoot(VisitData* data, TSNode node) {
-	for (int i = 0; i < ts_node_named_child_count(node); i++) {
-		TSNode child = ts_node_named_child(node, i);
-		if (isMain(data->sourceCodeData, child)) {
-			TSNode body = ts_node_child_by_field_id(child, field_body);
-			if (!ts_node_is_null(body)) {
-				visitBody(data, body);
-			}
-		}
-	}
 }
 
 char* readEntireFile(Arena* arena, const char* filePath) {
