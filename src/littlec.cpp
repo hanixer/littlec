@@ -250,8 +250,43 @@ bool isComparisonOp(Operator op) {
 			return true;
 		default:
 			return false;
-
 	}
+}
+
+Operand createIntLiteral(int intValue) {
+	Operand result = {
+		.kind = Operand_IntLiteral,
+		.intValue = intValue
+	};
+	return result;
+}
+
+Stmt* createAssignBinOp(VisitData* data, Operator op, Operand dest, Operand left, Operand right) {
+	Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+	stmt->kind = Stmt_Assignment;
+	stmt->assign.op = op;
+	stmt->assign.dest = dest;
+	if (op == Operator_Div) {
+		// For divide operation, save the literal to a stack location.
+		stmt->assign.operands[0] = left;
+		stmt->assign.operands[1] = saveToVarIfLiteral(data, right);
+	} else if (isComparisonOp(op)) {
+		stmt->assign.operands[0] = saveToVarIfLiteral(data, left);
+		stmt->assign.operands[1] = saveToVarIfLiteral(data, right);
+	} else {
+		stmt->assign.operands[0] = left;
+		stmt->assign.operands[1] = right;
+	}
+	return stmt;
+}
+
+Stmt* createSimpleAssign(VisitData* data, Operand left, Operand right) {
+	Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+	stmt->kind = Stmt_Assignment;
+	stmt->assign.op = Operator_Assignment;
+	stmt->assign.dest = left;
+	stmt->assign.operands[0] = right;
+	return stmt;
 }
 
 Operand visitExpr(VisitData* data, TSNode node) {
@@ -270,6 +305,43 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			.kind = Operand_Variable,
 			.varName = name
 		};
+	} else if (nodeSymbol == sym_update_expression) {
+		TSNode child0 = ts_node_child(node, 0);
+		TSSymbol symbolChild0 = ts_node_symbol(child0);
+		TSNode child1 = ts_node_child(node, 1);
+		TSSymbol symbolChild1 = ts_node_symbol(child1);
+		Operator op;
+		bool pre;
+		if (symbolChild0 == anon_sym_PLUS_PLUS) {
+			op = Operator_Plus;
+			pre = true;
+		} else if (symbolChild0 == anon_sym_DASH_DASH) {
+			op = Operator_Minus;
+			pre = true;
+		} else if (symbolChild1 == anon_sym_PLUS_PLUS) {
+			op = Operator_Plus;
+			pre = false;
+		} else if (symbolChild1 == anon_sym_DASH_DASH) {
+			op = Operator_Minus;
+			pre = false;
+		} else {
+			fprintf(stderr, "Undefined operation for increment/decrement: child0 %d, child1 %d\n", symbolChild0, symbolChild1);
+			assert(false);
+		}
+		if (pre) {
+			Operand expr = visitExpr(data, child1);
+			Stmt* assign = createAssignBinOp(data, op, expr, expr, createIntLiteral(1));
+			addStmt(data->funcBody, assign);
+			return expr;
+		} else {
+			Operand expr = visitExpr(data, child0);
+			Operand temp = nextTemporaryVar(data);
+			Stmt* assign1 = createSimpleAssign(data, temp, expr);
+			addStmt(data->funcBody, assign1);
+			Stmt* assign2 = createAssignBinOp(data, op, expr, expr, createIntLiteral(1));
+			addStmt(data->funcBody, assign2);
+			return temp;
+		}
 	} else if (nodeSymbol == sym_binary_expression) {
 		assert(ts_node_child_count(node) == 3);
 		Operator op;
@@ -440,21 +512,7 @@ Operand visitExpr(VisitData* data, TSNode node) {
 		} else {
 			Operand left = visitExpr(data, ts_node_child(node, 0));
 			Operand right = visitExpr(data, ts_node_child(node, 2));
-			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-			stmt->kind = Stmt_Assignment;
-			stmt->assign.op = op;
-			stmt->assign.dest = nextTemporaryVar(data);
-			if (op == Operator_Div) {
-				// For divide operation, save the literal to a stack location.
-				stmt->assign.operands[0] = left;
-				stmt->assign.operands[1] = saveToVarIfLiteral(data, right);
-			} else if (isComparisonOp(op)) {
-				stmt->assign.operands[0] = saveToVarIfLiteral(data, left);
-				stmt->assign.operands[1] = saveToVarIfLiteral(data, right);
-			} else {
-				stmt->assign.operands[0] = left;
-				stmt->assign.operands[1] = right;
-			}
+			Stmt* stmt = createAssignBinOp(data, op, nextTemporaryVar(data), left, right);
 			addStmt(data->funcBody, stmt);
 			return stmt->assign.dest;
 		}
@@ -513,14 +571,11 @@ void visitBody(VisitData* data, TSNode node) {
 				TSNode right = ts_node_child(exprNode, 2);
 				Operand rightExpr = visitExpr(data, right);
 				if (nodeSymbol == anon_sym_EQ) {
-					Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-					stmt->kind = Stmt_Assignment;
-					stmt->assign.op = Operator_Assignment;
-					stmt->assign.dest = {
+					Operand dest = {
 						.kind = Operand_Variable,
 						.varName = varName
 					};
-					stmt->assign.operands[0] = rightExpr;
+					Stmt* stmt = createSimpleAssign(data, dest, rightExpr);
 					addStmt(data->funcBody, stmt);
 				} else {
 					Operator op;
@@ -557,6 +612,8 @@ void visitBody(VisitData* data, TSNode node) {
 					}
 					addStmt(data->funcBody, stmt);
 				}
+			} else {
+				visitExpr(data, exprNode);
 			}
 		} else if (nodeSymbol == sym_declaration) {
 			TSNode child2 = ts_node_named_child(stmtNode, 1);
