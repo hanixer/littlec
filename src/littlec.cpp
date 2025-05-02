@@ -342,6 +342,11 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			addStmt(data->funcBody, assign2);
 			return temp;
 		}
+	} else if (nodeSymbol == sym_comma_expression) {
+		Operand left = visitExpr(data, ts_node_named_child(node, 0));
+		Operand right = visitExpr(data, ts_node_named_child(node, 1));
+		Operand result = saveToVarIfLiteral(data, right);
+		return result;
 	} else if (nodeSymbol == sym_binary_expression) {
 		assert(ts_node_child_count(node) == 3);
 		Operator op;
@@ -541,6 +546,57 @@ Operand visitExpr(VisitData* data, TSNode node) {
 		} else {
 			assert(false); // Unimplement unary expression.
 		}
+	} else if (nodeSymbol == sym_assignment_expression) {
+		TSNode left = ts_node_child(node, 0);
+		char* varName = copyNodeString(data->arena, data->sourceCodeData, left);
+		TSNode opNode = ts_node_child(node, 1);
+		nodeSymbol = ts_node_symbol(opNode);
+		TSNode right = ts_node_child(node, 2);
+		Operand rightExpr = visitExpr(data, right);
+		if (nodeSymbol == anon_sym_EQ) {
+			Operand dest = {
+				.kind = Operand_Variable,
+				.varName = varName
+			};
+			Stmt* stmt = createSimpleAssign(data, dest, rightExpr);
+			addStmt(data->funcBody, stmt);
+			return stmt->assign.dest;
+		} else {
+			Operator op;
+			switch (nodeSymbol) {
+				case anon_sym_PLUS_EQ:
+					op = Operator_Plus;
+					break;
+				case anon_sym_DASH_EQ:
+					op = Operator_Minus;
+					break;
+				case anon_sym_STAR_EQ:
+					op = Operator_Mult;
+					break;
+				case anon_sym_SLASH_EQ:
+					op = Operator_Div;
+					break;
+				default:
+					fprintf(stderr, "Unimplemented assignment case, op: %d\n", nodeSymbol);
+					assert(false);
+					break;
+			}
+			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+			stmt->kind = Stmt_Assignment;
+			stmt->assign.op = op;
+			stmt->assign.dest = {
+				.kind = Operand_Variable,
+				.varName = varName
+			};
+			stmt->assign.operands[0] = stmt->assign.dest;
+			if (op == Operator_Div) {
+				stmt->assign.operands[1] = saveToVarIfLiteral(data, rightExpr);
+			} else {
+				stmt->assign.operands[1] = rightExpr;
+			}
+			addStmt(data->funcBody, stmt);
+			return stmt->assign.dest;
+		}
 	} else if (nodeSymbol == sym_parenthesized_expression) {
 		return visitExpr(data, ts_node_named_child(node, 0));
 	}
@@ -562,59 +618,7 @@ void visitBody(VisitData* data, TSNode node) {
 			addStmt(data->funcBody, stmt);
 		} else if (nodeSymbol == sym_expression_statement) {
 			TSNode exprNode = ts_node_named_child(stmtNode, 0);
-			nodeSymbol = ts_node_symbol(exprNode);
-			if (nodeSymbol == sym_assignment_expression) {
-				TSNode left = ts_node_child(exprNode, 0);
-				char* varName = copyNodeString(data->arena, data->sourceCodeData, left);
-				TSNode opNode = ts_node_child(exprNode, 1);
-				nodeSymbol = ts_node_symbol(opNode);
-				TSNode right = ts_node_child(exprNode, 2);
-				Operand rightExpr = visitExpr(data, right);
-				if (nodeSymbol == anon_sym_EQ) {
-					Operand dest = {
-						.kind = Operand_Variable,
-						.varName = varName
-					};
-					Stmt* stmt = createSimpleAssign(data, dest, rightExpr);
-					addStmt(data->funcBody, stmt);
-				} else {
-					Operator op;
-					switch (nodeSymbol) {
-						case anon_sym_PLUS_EQ:
-							op = Operator_Plus;
-							break;
-						case anon_sym_DASH_EQ:
-							op = Operator_Minus;
-							break;
-						case anon_sym_STAR_EQ:
-							op = Operator_Mult;
-							break;
-						case anon_sym_SLASH_EQ:
-							op = Operator_Div;
-							break;
-						default:
-							fprintf(stderr, "Unimplemented assignment case, op: %d\n", nodeSymbol);
-							assert(false);
-							break;
-					}
-					Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-					stmt->kind = Stmt_Assignment;
-					stmt->assign.op = op;
-					stmt->assign.dest = {
-						.kind = Operand_Variable,
-						.varName = varName
-					};
-					stmt->assign.operands[0] = stmt->assign.dest;
-					if (op == Operator_Div) {
-						stmt->assign.operands[1] = saveToVarIfLiteral(data, rightExpr);
-					} else {
-						stmt->assign.operands[1] = rightExpr;
-					}
-					addStmt(data->funcBody, stmt);
-				}
-			} else {
-				visitExpr(data, exprNode);
-			}
+			visitExpr(data, exprNode);
 		} else if (nodeSymbol == sym_declaration) {
 			TSNode child2 = ts_node_named_child(stmtNode, 1);
 			TSSymbol childSymbol = ts_node_symbol(child2);
