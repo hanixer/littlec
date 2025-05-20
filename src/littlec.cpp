@@ -289,6 +289,13 @@ Stmt* createSimpleAssign(VisitData* data, Operand left, Operand right) {
 	return stmt;
 }
 
+Stmt* createLabel(VisitData* data, u32 labelNum) {
+	Stmt* endLabel = arenaPushStructZero(data->arena, Stmt);
+	endLabel->kind = Stmt_Label;
+	endLabel->label.labelNum = labelNum;
+	return endLabel;
+}
+
 Operand visitExpr(VisitData* data, TSNode node) {
 	TSSymbol nodeSymbol = ts_node_symbol(node);
 	if (nodeSymbol == sym_number_literal) {
@@ -420,17 +427,11 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			jumpEnd->jump.labelNum = endLabelNum;
 			addStmt(data->funcBody, jumpEnd);
 
-			Stmt* falseLabel = arenaPushStructZero(data->arena, Stmt);
-			falseLabel->kind = Stmt_Label;
-			falseLabel->label.labelNum = falseLabelNum;
-			addStmt(data->funcBody, falseLabel);
+			addStmt(data->funcBody, createLabel(data, falseLabelNum));
 
 			addStmt(data->funcBody, createAssignConstantToReg(data, Reg_Eax, 0));
 
-			Stmt* endLabel = arenaPushStructZero(data->arena, Stmt);
-			endLabel->kind = Stmt_Label;
-			endLabel->label.labelNum = endLabelNum;
-			addStmt(data->funcBody, endLabel);
+			addStmt(data->funcBody, createLabel(data, endLabelNum));
 
 			Stmt* movzx = arenaPushStructZero(data->arena, Stmt);
 			movzx->kind = Stmt_MoveZeroExtend;
@@ -471,10 +472,7 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			je->jump.labelNum = falseLabelNum;
 			addStmt(data->funcBody, je);
 
-			Stmt* trueLabel = arenaPushStructZero(data->arena, Stmt);
-			trueLabel->kind = Stmt_Label;
-			trueLabel->label.labelNum = trueLabelNum;
-			addStmt(data->funcBody, trueLabel);
+			addStmt(data->funcBody, createLabel(data, trueLabelNum));
 
 			addStmt(data->funcBody, createAssignConstantToReg(data, Reg_Eax, 1));
 
@@ -484,17 +482,11 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			jump->jump.labelNum = endLabelNum;
 			addStmt(data->funcBody, jump);
 
-			Stmt* falseLabel = arenaPushStructZero(data->arena, Stmt);
-			falseLabel->kind = Stmt_Label;
-			falseLabel->label.labelNum = falseLabelNum;
-			addStmt(data->funcBody, falseLabel);
+			addStmt(data->funcBody, createLabel(data, falseLabelNum));
 
 			addStmt(data->funcBody, createAssignConstantToReg(data, Reg_Eax, 0));
 
-			Stmt* endLabel = arenaPushStructZero(data->arena, Stmt);
-			endLabel->kind = Stmt_Label;
-			endLabel->label.labelNum = endLabelNum;
-			addStmt(data->funcBody, endLabel);
+			addStmt(data->funcBody, createLabel(data, endLabelNum));
 
 			Stmt* movzx = arenaPushStructZero(data->arena, Stmt);
 			movzx->kind = Stmt_MoveZeroExtend;
@@ -603,44 +595,69 @@ Operand visitExpr(VisitData* data, TSNode node) {
 	return {};
 }
 
+void visitStmt(VisitData* data, TSNode node) {
+	TSSymbol symbol = ts_node_symbol(node);
+	if (symbol == sym_return_statement) {
+		// handle return.
+		assert(ts_node_named_child_count(node) == 1);
+		TSNode exprNode = ts_node_named_child(node, 0);
+		Operand expr = visitExpr(data, exprNode);
+		Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+		stmt->kind = Stmt_Return;
+		stmt->ret.operand = expr;
+		addStmt(data->funcBody, stmt);
+	} else if (symbol == sym_expression_statement) {
+		TSNode exprNode = ts_node_named_child(node, 0);
+		visitExpr(data, exprNode);
+	} else if (symbol == sym_declaration) {
+		TSNode child2 = ts_node_named_child(node, 1);
+		TSSymbol childSymbol = ts_node_symbol(child2);
+		if (childSymbol == sym_identifier) {
+			char* name = copyNodeString(data->arena, data->sourceCodeData, child2);
+			addDeclaredVar(data->arena, data->funcBody, name);
+		} else if (childSymbol == sym_init_declarator) {
+			TSNode identifier = ts_node_named_child(child2, 0);
+			char* name = copyNodeString(data->arena, data->sourceCodeData, identifier);
+			addDeclaredVar(data->arena, data->funcBody, name);
+			Operand init = visitExpr(data, ts_node_named_child(child2, 1));
+			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+			stmt->kind = Stmt_Assignment;
+			stmt->assign.op = Operator_Assignment;
+			stmt->assign.dest = {
+				.kind = Operand_Variable,
+				.varName = name,
+			};
+			stmt->assign.operands[0] = init;
+			addStmt(data->funcBody, stmt);
+		}
+	} else if (symbol == sym_if_statement) {
+		// cmp operand, 0
+		// je elseLabel
+		// do if body
+		// elseLabel:
+		// next statements
+		TSNode condNode = ts_node_child_by_field_id(node, field_condition);
+		Operand cond = visitExpr(data, condNode);
+		cond = saveToVarIfLiteral(data, cond);
+		addStmt(data->funcBody, createCompareToConstant(data, cond, 0));
+
+		u32 afterLabelNum = nextLabelNum(data);
+		Stmt* jump = arenaPushStructZero(data->arena, Stmt);
+		jump->kind = Stmt_JumpEq;
+		jump->jump.labelNum = afterLabelNum;
+		addStmt(data->funcBody, jump);
+
+		TSNode body = ts_node_child_by_field_id(node, field_consequence);
+		visitStmt(data, body);
+		
+		addStmt(data->funcBody, createLabel(data, afterLabelNum));
+	}
+}
+
 void visitBody(VisitData* data, TSNode node) {
 	for (u32 i = 0; i < ts_node_named_child_count(node); i++) {
 		TSNode stmtNode = ts_node_named_child(node, i);
-		TSSymbol nodeSymbol = ts_node_symbol(stmtNode);
-		if (nodeSymbol == sym_return_statement) {
-			// handle return.
-			assert(ts_node_named_child_count(stmtNode) == 1);
-			TSNode exprNode = ts_node_named_child(stmtNode, 0);
-			Operand expr = visitExpr(data, exprNode);
-			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-			stmt->kind = Stmt_Return;
-			stmt->ret.operand = expr;
-			addStmt(data->funcBody, stmt);
-		} else if (nodeSymbol == sym_expression_statement) {
-			TSNode exprNode = ts_node_named_child(stmtNode, 0);
-			visitExpr(data, exprNode);
-		} else if (nodeSymbol == sym_declaration) {
-			TSNode child2 = ts_node_named_child(stmtNode, 1);
-			TSSymbol childSymbol = ts_node_symbol(child2);
-			if (childSymbol == sym_identifier) {
-				char* name = copyNodeString(data->arena, data->sourceCodeData, child2);
-				addDeclaredVar(data->arena, data->funcBody, name);
-			} else if (childSymbol == sym_init_declarator) {
-				TSNode identifier = ts_node_named_child(child2, 0);
-				char* name = copyNodeString(data->arena, data->sourceCodeData, identifier);
-				addDeclaredVar(data->arena, data->funcBody, name);
-				Operand init = visitExpr(data, ts_node_named_child(child2, 1));
-				Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-				stmt->kind = Stmt_Assignment;
-				stmt->assign.op = Operator_Assignment;
-				stmt->assign.dest = {
-					.kind = Operand_Variable,
-					.varName = name,
-				};
-				stmt->assign.operands[0] = init;
-				addStmt(data->funcBody, stmt);
-			}
-		}
+		visitStmt(data, stmtNode);
 	}
 }
 
