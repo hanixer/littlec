@@ -620,6 +620,11 @@ void visitStmt(VisitData* data, TSNode node) {
 	} else if (symbol == sym_expression_statement) {
 		TSNode exprNode = ts_node_named_child(node, 0);
 		visitExpr(data, exprNode);
+	} else if (symbol == sym_compound_statement) {
+		for (u32 i = 0; i < ts_node_named_child_count(node); i++) {
+			TSNode child = ts_node_named_child(node, i);
+			visitStmt(data, child);
+		}
 	} else if (symbol == sym_declaration) {
 		TSNode child2 = ts_node_named_child(node, 1);
 		TSSymbol childSymbol = ts_node_symbol(child2);
@@ -642,26 +647,27 @@ void visitStmt(VisitData* data, TSNode node) {
 			addStmt(data, stmt);
 		}
 	} else if (symbol == sym_if_statement) {
+		// Get and evaluate condition
+		TSNode condNode = ts_node_child_by_field_id(node, field_condition);
+		Operand cond = visitExpr(data, condNode);
+		cond = saveToVarIfLiteral(data, cond);
+		addStmt(data, createCompareToConstant(data, cond, 0));
+
+		TSNode thenBody = ts_node_child_by_field_id(node, field_consequence);
 		TSNode elseNode = ts_node_child_by_field_id(node, field_alternative);
+
 		if (ts_node_is_null(elseNode)) {
+			// Simple if without else:
 			// cmp operand, 0
-			// je elseLabel
+			// je endLabel
 			// do if body
-			// elseLabel:
-			// next statements
-			TSNode condNode = ts_node_child_by_field_id(node, field_condition);
-			Operand cond = visitExpr(data, condNode);
-			cond = saveToVarIfLiteral(data, cond);
-			addStmt(data, createCompareToConstant(data, cond, 0));
-
-			u32 afterLabelNum = nextLabelNum(data);
-			addStmt(data, createJump(data, Stmt_JumpEq, afterLabelNum));
-
-			TSNode thenBody = ts_node_child_by_field_id(node, field_consequence);
+			// endLabel:
+			u32 endLabelNum = nextLabelNum(data);
+			addStmt(data, createJump(data, Stmt_JumpEq, endLabelNum));
 			visitStmt(data, thenBody);
-
-			addStmt(data, createLabel(data, afterLabelNum));
+			addStmt(data, createLabel(data, endLabelNum));
 		} else {
+			// If-else:
 			// cmp operand, 0
 			// je elseLabel
 			// do if body
@@ -669,26 +675,16 @@ void visitStmt(VisitData* data, TSNode node) {
 			// elseLabel:
 			// else statements
 			// endLabel:
-			// next statements
 			u32 elseLabelNum = nextLabelNum(data);
 			u32 endLabelNum = nextLabelNum(data);
 
-			TSNode condNode = ts_node_child_by_field_id(node, field_condition);
-			Operand cond = visitExpr(data, condNode);
-			cond = saveToVarIfLiteral(data, cond);
-			addStmt(data, createCompareToConstant(data, cond, 0));
-
 			addStmt(data, createJump(data, Stmt_JumpEq, elseLabelNum));
-			
-			TSNode thenBody = ts_node_child_by_field_id(node, field_consequence);
 			visitStmt(data, thenBody);
 			addStmt(data, createJump(data, Stmt_Jump, endLabelNum));
 
 			addStmt(data, createLabel(data, elseLabelNum));
-
 			TSNode elseBody = ts_node_named_child(elseNode, 0);
 			visitStmt(data, elseBody);
-
 			addStmt(data, createLabel(data, endLabelNum));
 		}
 	}
