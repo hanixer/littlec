@@ -1,6 +1,7 @@
 import os
 import subprocess
 import time
+import concurrent.futures
 
 start_time = time.time()
 subprocess.run(["powershell", ".\\compile.ps1"])
@@ -12,22 +13,36 @@ our_compiler_path = os.path.join(os.getcwd(), 'build', 'littlec.exe')
 
 failed_tests = []
 
+def handle_file(source):
+    our_exe = source + '.exe'
+    clang_exe = source + '.clang.exe'
+    subprocess.run([our_compiler_path, source, '-o', our_exe])
+    subprocess.run(['clang.exe', '-Wno-constant-logical-operand', source, '-o', clang_exe])
+    our_result = subprocess.run([our_exe])
+    clang_result = subprocess.run([clang_exe])
+    return source, our_result.returncode == clang_result.returncode
+
 start_time = time.time()
+
+executor = concurrent.futures.ThreadPoolExecutor(max_workers=8)
+futures = []
 
 for source in os.listdir('test'):
     if source.endswith('.c'):
         source = os.path.join('test', source)
-        our_exe = source + '.exe'
-        clang_exe = source + '.clang.exe'
-        subprocess.run([our_compiler_path, source, '-o', our_exe])
-        subprocess.run(['clang.exe', '-Wno-constant-logical-operand', source, '-o', clang_exe])
-        our_result = subprocess.run([our_exe])
-        clang_result = subprocess.run([clang_exe])
-        if our_result.returncode == clang_result.returncode:
-            print('.', end='', flush=True)
-        else:
-            print('F', end='', flush=True)
-            failed_tests.append(source)
+        future = executor.submit(handle_file, source)
+        futures.append(future)
+
+total_count = len(futures)
+completed_count = 0
+failed_count = 0
+for future in concurrent.futures.as_completed(futures):
+    completed_count += 1
+    source, result = future.result()
+    if not result:
+        failed_count += 1
+        failed_tests.append(source)
+    print(f'\rCompleted [{completed_count}/{total_count}], failed {failed_count}', end='')
 
 end_time = time.time()
 tests_duration = end_time - start_time
