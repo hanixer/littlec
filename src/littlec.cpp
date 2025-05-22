@@ -39,9 +39,13 @@ enum StmtKind {
 	Stmt_Assignment,
 	Stmt_Return,
 	Stmt_Compare,
+	Stmt_Jump,
 	Stmt_JumpEq,
 	Stmt_JumpNotEq,
-	Stmt_Jump,
+	Stmt_JumpLess,
+	Stmt_JumpLessEq,
+	Stmt_JumpGreater,
+	Stmt_JumpGreaterEq,
 	Stmt_MoveZeroExtend,
 	Stmt_Label,
 };
@@ -307,6 +311,39 @@ Stmt* createJump(VisitData* data, StmtKind jumpKind, u32 labelNum) {
 	return jump;
 }
 
+Operator getOperatorFromSymbol(TSSymbol symbol) {
+	switch (symbol) {
+		case anon_sym_PLUS:
+			return Operator_Plus;
+		case anon_sym_DASH:
+			return Operator_Minus;
+		case anon_sym_STAR:
+			return Operator_Mult;
+		case anon_sym_SLASH:
+			return Operator_Div;
+		case anon_sym_AMP_AMP:
+			return Operator_LogicalAnd;
+		case anon_sym_PIPE_PIPE:
+			return Operator_LogicalOr;
+		case anon_sym_EQ_EQ:
+			return Operator_Equal;
+		case anon_sym_BANG_EQ:
+			return Operator_NotEqual;
+		case anon_sym_GT:
+			return Operator_Greater;
+		case anon_sym_GT_EQ:
+			return Operator_GreaterEqual;
+		case anon_sym_LT:
+			return Operator_Less;
+		case anon_sym_LT_EQ:
+			return Operator_LessEqual;
+		default:
+			fprintf(stderr, "Wrong operation symbol %d\n", symbol);
+			assert(false);
+			return Operator_Plus;
+	}
+}
+
 Operand visitExpr(VisitData* data, TSNode node) {
 	TSSymbol nodeSymbol = ts_node_symbol(node);
 	if (nodeSymbol == sym_number_literal) {
@@ -367,49 +404,8 @@ Operand visitExpr(VisitData* data, TSNode node) {
 		return result;
 	} else if (nodeSymbol == sym_binary_expression) {
 		assert(ts_node_child_count(node) == 3);
-		Operator op;
 		TSSymbol opSymbol = ts_node_symbol(ts_node_child(node, 1));
-		switch (opSymbol) {
-			case anon_sym_PLUS:
-				op = Operator_Plus;
-				break;
-			case anon_sym_DASH:
-				op = Operator_Minus;
-				break;
-			case anon_sym_STAR:
-				op = Operator_Mult;
-				break;
-			case anon_sym_SLASH:
-				op = Operator_Div;
-				break;
-			case anon_sym_AMP_AMP:
-				op = Operator_LogicalAnd;
-				break;
-			case anon_sym_PIPE_PIPE:
-				op = Operator_LogicalOr;
-				break;
-			case anon_sym_EQ_EQ:
-				op = Operator_Equal;
-				break;
-			case anon_sym_BANG_EQ:
-				op = Operator_NotEqual;
-				break;
-			case anon_sym_GT:
-				op = Operator_Greater;
-				break;
-			case anon_sym_GT_EQ:
-				op = Operator_GreaterEqual;
-				break;
-			case anon_sym_LT:
-				op = Operator_Less;
-				break;
-			case anon_sym_LT_EQ:
-				op = Operator_LessEqual;
-				break;
-			default:
-				fprintf(stderr, "Wrong operation symbol %d\n", opSymbol);
-				break;
-		}
+		Operator op = getOperatorFromSymbol(opSymbol);
 		if (op == Operator_LogicalAnd) {
 			Operand left = visitExpr(data, ts_node_child(node, 0));
 			left = saveToVarIfLiteral(data, left);
@@ -612,24 +608,47 @@ void visitCondition(VisitData* data, TSNode node, u32 elseLabelNum) {
 	} else if (ts_node_symbol(node) == sym_binary_expression) {
 		assert(ts_node_child_count(node) == 3);
 		TSSymbol opSymbol = ts_node_symbol(ts_node_child(node, 1));
-		switch (opSymbol) {
-			case anon_sym_EQ_EQ: {
-				Operand left = visitExpr(data, ts_node_child(node, 0));
-				Operand right = visitExpr(data, ts_node_child(node, 2));
-				Stmt* cmp = arenaPushStructZero(data->arena, Stmt);
-				cmp->kind = Stmt_Compare;
-				cmp->cmp.operands[0] = left;
-				cmp->cmp.operands[1] = right;
-				addStmt(data, cmp);
-				addStmt(data, createJump(data, Stmt_JumpNotEq, elseLabelNum));
-				break;
+		Operator op = getOperatorFromSymbol(opSymbol);
+		if (isComparisonOp(op)) {
+			Operand left = visitExpr(data, ts_node_child(node, 0));
+			Operand right = visitExpr(data, ts_node_child(node, 2));
+			Stmt* cmp = arenaPushStructZero(data->arena, Stmt);
+			cmp->kind = Stmt_Compare;
+			cmp->cmp.operands[0] = left;
+			cmp->cmp.operands[1] = right;
+			addStmt(data, cmp);
+			StmtKind jumpKind;
+			switch (op) {
+				case Operator_Equal:
+					jumpKind = Stmt_JumpNotEq;
+					break;
+				case Operator_NotEqual:
+					jumpKind = Stmt_JumpEq;
+					break;
+				case Operator_Greater:
+					jumpKind = Stmt_JumpLessEq;
+					break;
+				case Operator_Less:
+					jumpKind = Stmt_JumpGreaterEq;
+					break;
+				case Operator_GreaterEqual:
+					jumpKind = Stmt_JumpLess;
+					break;
+				case Operator_LessEqual:
+					jumpKind = Stmt_JumpGreater;
+					break;
+				default:
+					fprintf(stderr, "Unimplemented comparison operator %d\n", op);
+					assert(false);
+					jumpKind = Stmt_JumpEq;
+					break;
 			}
-			default: {
-				Operand cond = visitExpr(data, node);
-				cond = saveToVarIfLiteral(data, cond);
-				addStmt(data, createCompareToConstant(data, cond, 0));
-				addStmt(data, createJump(data, Stmt_JumpEq, elseLabelNum));
-			}
+			addStmt(data, createJump(data, jumpKind, elseLabelNum));
+		} else {
+			Operand cond = visitExpr(data, node);
+			cond = saveToVarIfLiteral(data, cond);
+			addStmt(data, createCompareToConstant(data, cond, 0));
+			addStmt(data, createJump(data, Stmt_JumpEq, elseLabelNum));
 		}
 	} else {
 		Operand cond = visitExpr(data, node);
@@ -951,6 +970,14 @@ const char* getJumpInstIfPossible(StmtKind kind) {
 			return "je";
 		case Stmt_JumpNotEq:
 			return "jne";
+		case Stmt_JumpLess:
+			return "jl";
+		case Stmt_JumpLessEq:
+			return "jle";
+		case Stmt_JumpGreater:
+			return "jg";
+		case Stmt_JumpGreaterEq:
+			return "jge";
 		default:
 			return NULL;
 	}
