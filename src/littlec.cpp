@@ -606,6 +606,39 @@ Operand visitExpr(VisitData* data, TSNode node) {
 	return {};
 }
 
+void visitCondition(VisitData* data, TSNode node, u32 elseLabelNum) {
+	if (ts_node_symbol(node) == sym_parenthesized_expression) {
+		visitCondition(data, ts_node_named_child(node, 0), elseLabelNum);
+	} else if (ts_node_symbol(node) == sym_binary_expression) {
+		assert(ts_node_child_count(node) == 3);
+		TSSymbol opSymbol = ts_node_symbol(ts_node_child(node, 1));
+		switch (opSymbol) {
+			case anon_sym_EQ_EQ: {
+				Operand left = visitExpr(data, ts_node_child(node, 0));
+				Operand right = visitExpr(data, ts_node_child(node, 2));
+				Stmt* cmp = arenaPushStructZero(data->arena, Stmt);
+				cmp->kind = Stmt_Compare;
+				cmp->cmp.operands[0] = left;
+				cmp->cmp.operands[1] = right;
+				addStmt(data, cmp);
+				addStmt(data, createJump(data, Stmt_JumpNotEq, elseLabelNum));
+				break;
+			}
+			default: {
+				Operand cond = visitExpr(data, node);
+				cond = saveToVarIfLiteral(data, cond);
+				addStmt(data, createCompareToConstant(data, cond, 0));
+				addStmt(data, createJump(data, Stmt_JumpEq, elseLabelNum));
+			}
+		}
+	} else {
+		Operand cond = visitExpr(data, node);
+		cond = saveToVarIfLiteral(data, cond);
+		addStmt(data, createCompareToConstant(data, cond, 0));
+		addStmt(data, createJump(data, Stmt_JumpEq, elseLabelNum));
+	}
+}
+
 void visitStmt(VisitData* data, TSNode node) {
 	TSSymbol symbol = ts_node_symbol(node);
 	if (symbol == sym_return_statement) {
@@ -647,12 +680,7 @@ void visitStmt(VisitData* data, TSNode node) {
 			addStmt(data, stmt);
 		}
 	} else if (symbol == sym_if_statement) {
-		// Get and evaluate condition
 		TSNode condNode = ts_node_child_by_field_id(node, field_condition);
-		Operand cond = visitExpr(data, condNode);
-		cond = saveToVarIfLiteral(data, cond);
-		addStmt(data, createCompareToConstant(data, cond, 0));
-
 		TSNode thenBody = ts_node_child_by_field_id(node, field_consequence);
 		TSNode elseNode = ts_node_child_by_field_id(node, field_alternative);
 
@@ -663,7 +691,7 @@ void visitStmt(VisitData* data, TSNode node) {
 			// do if body
 			// endLabel:
 			u32 endLabelNum = nextLabelNum(data);
-			addStmt(data, createJump(data, Stmt_JumpEq, endLabelNum));
+			visitCondition(data, condNode, endLabelNum);
 			visitStmt(data, thenBody);
 			addStmt(data, createLabel(data, endLabelNum));
 		} else {
@@ -678,7 +706,8 @@ void visitStmt(VisitData* data, TSNode node) {
 			u32 elseLabelNum = nextLabelNum(data);
 			u32 endLabelNum = nextLabelNum(data);
 
-			addStmt(data, createJump(data, Stmt_JumpEq, elseLabelNum));
+			visitCondition(data, condNode, elseLabelNum);
+
 			visitStmt(data, thenBody);
 			addStmt(data, createJump(data, Stmt_Jump, endLabelNum));
 
@@ -1029,7 +1058,16 @@ void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 		} else if (stmt->kind == Stmt_MoveZeroExtend) {
 			writeInstruction2Operands(out, varSlots, "movzx", stmt->assign.dest, stmt->assign.operands[0]);
 		} else if (stmt->kind == Stmt_Compare) {
-			writeInstruction2Operands(out, varSlots, "cmp", stmt->cmp.operands[0], stmt->cmp.operands[1]);
+			if (stmt->cmp.operands[0].kind != Operand_Reg) {
+				Operand eax = {
+					.kind = Operand_Reg,
+					.reg = Reg_Eax,
+				};
+				writeInstruction2Operands(out, varSlots, "mov", eax, stmt->cmp.operands[0]);
+				writeInstruction2Operands(out, varSlots, "cmp", eax, stmt->cmp.operands[1]);
+			} else {
+				writeInstruction2Operands(out, varSlots, "cmp", stmt->cmp.operands[0], stmt->cmp.operands[1]);
+			}
 		} else if (stmt->kind == Stmt_Label) {
 			fprintf(out, ".L%d:\n", stmt->label.labelNum);
 		} else {
@@ -1160,4 +1198,3 @@ int main(int argc, char** argv) {
 
 	return 0;
 }
-
