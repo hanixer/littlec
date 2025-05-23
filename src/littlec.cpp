@@ -645,20 +645,8 @@ void visitCondition(VisitData* data, TSNode node, u32 elseLabelNum) {
 			}
 			addStmt(data, createJump(data, jumpKind, elseLabelNum));
 		} else if (op == Operator_LogicalAnd) {
-			// evaluate left
-			// cmp left, 0
-			// je elseLabel
-			// evaluate right
-			// cmp right, 0
-			// je elseLabel
-			Operand left = visitExpr(data, ts_node_child(node, 0));
-			left = saveToVarIfLiteral(data, left);
-			addStmt(data, createCompareToConstant(data, left, 0));
-			addStmt(data, createJump(data, Stmt_JumpEq, elseLabelNum));
-			Operand right = visitExpr(data, ts_node_child(node, 2));
-			right = saveToVarIfLiteral(data, right);
-			addStmt(data, createCompareToConstant(data, right, 0));
-			addStmt(data, createJump(data, Stmt_JumpEq, elseLabelNum));
+			visitCondition(data, ts_node_child(node, 0), elseLabelNum);
+			visitCondition(data, ts_node_child(node, 2), elseLabelNum);
 		} else {
 			Operand cond = visitExpr(data, node);
 			cond = saveToVarIfLiteral(data, cond);
