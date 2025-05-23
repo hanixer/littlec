@@ -602,8 +602,32 @@ Operand visitExpr(VisitData* data, TSNode node) {
 	return {};
 }
 
+struct LabelInfo {
+	u32 labelNum;
+	bool used;
+};
+
+u32 pickLabel(bool jumpOnTrue, LabelInfo* thenLabel, LabelInfo* elseLabel) {
+	if (jumpOnTrue) {
+		thenLabel->used = true;
+		return thenLabel->labelNum;
+	} else {
+		elseLabel->used = true;
+		return elseLabel->labelNum;
+	}
+}
+
+void visitConditionDefault(VisitData* data, TSNode node, bool jumpOnTrue, LabelInfo* thenLabel, LabelInfo* elseLabel) {
+	Operand cond = visitExpr(data, node);
+	cond = saveToVarIfLiteral(data, cond);
+	addStmt(data, createCompareToConstant(data, cond, 0));
+	StmtKind jumpKind = jumpOnTrue ? Stmt_JumpNotEq : Stmt_JumpEq;
+	u32 labelNum = pickLabel(jumpOnTrue, thenLabel, elseLabel);
+	addStmt(data, createJump(data, jumpKind, labelNum));
+}
+
 // This function returns true if thenLabel is used, otherwise false.
-bool visitCondition(VisitData* data, TSNode node, bool jumpOnTrue, u32 thenLabelNum, u32 elseLabelNum) {
+void visitCondition(VisitData* data, TSNode node, bool jumpOnTrue, LabelInfo* thenLabel, LabelInfo* elseLabel) {
 	// Difference between && and ||
 	// &&:
 	// We don't need then branch.
@@ -613,7 +637,7 @@ bool visitCondition(VisitData* data, TSNode node, bool jumpOnTrue, u32 thenLabel
 	// We need then branch.
 	// For each condition part, we jump on true to the then branch.
 	if (ts_node_symbol(node) == sym_parenthesized_expression) {
-		return visitCondition(data, ts_node_named_child(node, 0), jumpOnTrue, thenLabelNum, elseLabelNum);
+		return visitCondition(data, ts_node_named_child(node, 0), jumpOnTrue, thenLabel, elseLabel);
 	} else if (ts_node_symbol(node) == sym_binary_expression) {
 		assert(ts_node_child_count(node) == 3);
 		TSSymbol opSymbol = ts_node_symbol(ts_node_child(node, 1));
@@ -652,31 +676,24 @@ bool visitCondition(VisitData* data, TSNode node, bool jumpOnTrue, u32 thenLabel
 					jumpKind = Stmt_JumpEq;
 					break;
 			}
-			u32 labelNum = jumpOnTrue ? thenLabelNum : elseLabelNum;
+			u32 labelNum = pickLabel(jumpOnTrue, thenLabel, elseLabel);
 			addStmt(data, createJump(data, jumpKind, labelNum));
-			return false; // TODO: Also temporary.
 		} else if (op == Operator_LogicalAnd) {
-			// TODO: jumpOnTrue is false for now.
-			visitCondition(data, ts_node_child(node, 0), false, thenLabelNum, elseLabelNum);
-			visitCondition(data, ts_node_child(node, 2), false, thenLabelNum, elseLabelNum);
-			return false; // TODO: This is temporary. Works for simple cases.
+			visitCondition(data, ts_node_child(node, 0), false, thenLabel, elseLabel);
+			visitCondition(data, ts_node_child(node, 2), jumpOnTrue, thenLabel, elseLabel);
 		} else if (op == Operator_LogicalOr) {
-			visitCondition(data, ts_node_child(node, 0), true, thenLabelNum, elseLabelNum);
-			visitCondition(data, ts_node_child(node, 2), false, thenLabelNum, elseLabelNum);
-			return true; // TODO: This is temporary. Works for simple cases.
+			LabelInfo orElseLabel = {nextLabelNum(data), false};
+			visitCondition(data, ts_node_child(node, 0), true, thenLabel, &orElseLabel);
+			if (orElseLabel.used) {
+				addStmt(data, createLabel(data, orElseLabel.labelNum));
+			}
+			visitCondition(data, ts_node_child(node, 2), false, thenLabel, elseLabel);
 		} else {
-			Operand cond = visitExpr(data, node);
-			cond = saveToVarIfLiteral(data, cond);
-			addStmt(data, createCompareToConstant(data, cond, 0));
-			addStmt(data, createJump(data, Stmt_JumpEq, elseLabelNum));
+			visitConditionDefault(data, node, jumpOnTrue, thenLabel, elseLabel);
 		}
 	} else {
-		Operand cond = visitExpr(data, node);
-		cond = saveToVarIfLiteral(data, cond);
-		addStmt(data, createCompareToConstant(data, cond, 0));
-		addStmt(data, createJump(data, Stmt_JumpEq, elseLabelNum));
+		visitConditionDefault(data, node, jumpOnTrue, thenLabel, elseLabel);
 	}
-	return false;
 }
 
 void visitStmt(VisitData* data, TSNode node) {
@@ -730,14 +747,14 @@ void visitStmt(VisitData* data, TSNode node) {
 			// je endLabel
 			// do if body
 			// endLabel:
-			u32 thenLabelNum = nextLabelNum(data);
-			u32 endLabelNum = nextLabelNum(data);
-			bool thenLabelUsed = visitCondition(data, condNode, false, thenLabelNum, endLabelNum);
-			if (thenLabelUsed) {
-				addStmt(data, createLabel(data, thenLabelNum));
+			LabelInfo thenLabel = {nextLabelNum(data), false};
+			LabelInfo endLabel = {nextLabelNum(data), false};
+			visitCondition(data, condNode, false, &thenLabel, &endLabel);
+			if (thenLabel.used) {
+				addStmt(data, createLabel(data, thenLabel.labelNum));
 			}
 			visitStmt(data, thenBody);
-			addStmt(data, createLabel(data, endLabelNum));
+			addStmt(data, createLabel(data, endLabel.labelNum));
 		} else {
 			// If-else:
 			// cmp operand, 0
@@ -747,19 +764,19 @@ void visitStmt(VisitData* data, TSNode node) {
 			// elseLabel:
 			// else statements
 			// endLabel:
-			u32 thenLabelNum = nextLabelNum(data);
-			u32 elseLabelNum = nextLabelNum(data);
+			LabelInfo thenLabel = {nextLabelNum(data), false};
+			LabelInfo elseLabel = {nextLabelNum(data), false};
 			u32 endLabelNum = nextLabelNum(data);
 
-			bool thenLabelUsed = visitCondition(data, condNode, false, thenLabelNum, elseLabelNum);
-			if (thenLabelUsed) {
-				addStmt(data, createLabel(data, thenLabelNum));
+			visitCondition(data, condNode, false, &thenLabel, &elseLabel);
+			if (thenLabel.used) {
+				addStmt(data, createLabel(data, thenLabel.labelNum));
 			}
 
 			visitStmt(data, thenBody);
 			addStmt(data, createJump(data, Stmt_Jump, endLabelNum));
 
-			addStmt(data, createLabel(data, elseLabelNum));
+			addStmt(data, createLabel(data, elseLabel.labelNum));
 			TSNode elseBody = ts_node_named_child(elseNode, 0);
 			visitStmt(data, elseBody);
 			addStmt(data, createLabel(data, endLabelNum));
