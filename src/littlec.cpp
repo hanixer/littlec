@@ -617,7 +617,7 @@ u32 pickLabel(bool jumpOnTrue, LabelInfo* thenLabel, LabelInfo* elseLabel) {
 	}
 }
 
-void visitConditionDefault(VisitData* data, TSNode node, bool jumpOnTrue, LabelInfo* thenLabel, LabelInfo* elseLabel) {
+void visitSimpleCondition(VisitData* data, TSNode node, bool jumpOnTrue, LabelInfo* thenLabel, LabelInfo* elseLabel) {
 	Operand cond = visitExpr(data, node);
 	cond = saveToVarIfLiteral(data, cond);
 	addStmt(data, createCompareToConstant(data, cond, 0));
@@ -628,14 +628,6 @@ void visitConditionDefault(VisitData* data, TSNode node, bool jumpOnTrue, LabelI
 
 // This function returns true if thenLabel is used, otherwise false.
 void visitCondition(VisitData* data, TSNode node, bool jumpOnTrue, LabelInfo* thenLabel, LabelInfo* elseLabel) {
-	// Difference between && and ||
-	// &&:
-	// We don't need then branch.
-	// For each condition part, we check the part and jump if it is false to the else branch.
-	//
-	// ||:
-	// We need then branch.
-	// For each condition part, we jump on true to the then branch.
 	if (ts_node_symbol(node) == sym_parenthesized_expression) {
 		return visitCondition(data, ts_node_named_child(node, 0), jumpOnTrue, thenLabel, elseLabel);
 	} else if (ts_node_symbol(node) == sym_binary_expression) {
@@ -679,7 +671,11 @@ void visitCondition(VisitData* data, TSNode node, bool jumpOnTrue, LabelInfo* th
 			u32 labelNum = pickLabel(jumpOnTrue, thenLabel, elseLabel);
 			addStmt(data, createJump(data, jumpKind, labelNum));
 		} else if (op == Operator_LogicalAnd) {
-			visitCondition(data, ts_node_child(node, 0), false, thenLabel, elseLabel);
+			LabelInfo andThenLabel = {nextLabelNum(data), false};
+			visitCondition(data, ts_node_child(node, 0), false, &andThenLabel, elseLabel);
+			if (andThenLabel.used) {
+				addStmt(data, createLabel(data, andThenLabel.labelNum));
+			}
 			visitCondition(data, ts_node_child(node, 2), jumpOnTrue, thenLabel, elseLabel);
 		} else if (op == Operator_LogicalOr) {
 			LabelInfo orElseLabel = {nextLabelNum(data), false};
@@ -687,12 +683,12 @@ void visitCondition(VisitData* data, TSNode node, bool jumpOnTrue, LabelInfo* th
 			if (orElseLabel.used) {
 				addStmt(data, createLabel(data, orElseLabel.labelNum));
 			}
-			visitCondition(data, ts_node_child(node, 2), false, thenLabel, elseLabel);
+			visitCondition(data, ts_node_child(node, 2), jumpOnTrue, thenLabel, elseLabel);
 		} else {
-			visitConditionDefault(data, node, jumpOnTrue, thenLabel, elseLabel);
+			visitSimpleCondition(data, node, jumpOnTrue, thenLabel, elseLabel);
 		}
 	} else {
-		visitConditionDefault(data, node, jumpOnTrue, thenLabel, elseLabel);
+		visitSimpleCondition(data, node, jumpOnTrue, thenLabel, elseLabel);
 	}
 }
 
