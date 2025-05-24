@@ -687,6 +687,8 @@ void visitCondition(VisitData* data, TSNode node, bool jumpOnTrue, LabelInfo* th
 		} else {
 			visitSimpleCondition(data, node, jumpOnTrue, thenLabel, elseLabel);
 		}
+	} else if (ts_node_symbol(node) == sym_unary_expression && ts_node_symbol(ts_node_child(node, 0)) == anon_sym_BANG) {
+		visitCondition(data, ts_node_child(node, 1), !jumpOnTrue, elseLabel, thenLabel);
 	} else {
 		visitSimpleCondition(data, node, jumpOnTrue, thenLabel, elseLabel);
 	}
