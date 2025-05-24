@@ -288,6 +288,15 @@ Stmt* createAssignBinOp(VisitData* data, Operator op, Operand dest, Operand left
 	return stmt;
 }
 
+Stmt* createUnaryOp(VisitData* data, Operator op, Operand operand) {
+	Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+	stmt->kind = Stmt_Assignment;
+	stmt->assign.op = op;
+	stmt->assign.dest = nextTemporaryVar(data);
+	stmt->assign.operands[0] = operand;
+	return stmt;
+}
+
 Stmt* createSimpleAssign(VisitData* data, Operand left, Operand right) {
 	Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
 	stmt->kind = Stmt_Assignment;
@@ -412,27 +421,18 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			addStmt(data, createCompareToConstant(data, left, 0));
 
 			u32 falseLabelNum = nextLabelNum(data); 
-			Stmt* je1 = arenaPushStructZero(data->arena, Stmt);
-			je1->kind = Stmt_JumpEq;
-			je1->jump.labelNum = falseLabelNum;
-			addStmt(data, je1);
+			addStmt(data, createJump(data, Stmt_JumpEq, falseLabelNum));
 
 			Operand right = visitExpr(data, ts_node_child(node, 2));
 			right = saveToVarIfLiteral(data, right);
 			addStmt(data, createCompareToConstant(data, right, 0));
 
-			Stmt* je2 = arenaPushStructZero(data->arena, Stmt);
-			je2->kind = Stmt_JumpEq;
-			je2->jump.labelNum = falseLabelNum;
-			addStmt(data, je2);
+			addStmt(data, createJump(data, Stmt_JumpEq, falseLabelNum));
 
 			addStmt(data, createAssignConstantToReg(data, Reg_Eax, 1));
 
 			u32 endLabelNum = nextLabelNum(data);
-			Stmt* jumpEnd = arenaPushStructZero(data->arena, Stmt);
-			jumpEnd->kind = Stmt_Jump;
-			jumpEnd->jump.labelNum = endLabelNum;
-			addStmt(data, jumpEnd);
+			addStmt(data, createJump(data, Stmt_Jump, endLabelNum));
 
 			addStmt(data, createLabel(data, falseLabelNum));
 
@@ -464,30 +464,21 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			addStmt(data, createCompareToConstant(data, left, 0));
 
 			u32 trueLabelNum = nextLabelNum(data);
-			Stmt* jne = arenaPushStructZero(data->arena, Stmt);
-			jne->kind = Stmt_JumpNotEq;
-			jne->jump.labelNum = trueLabelNum;
-			addStmt(data, jne);
+			addStmt(data, createJump(data, Stmt_JumpNotEq, trueLabelNum));
 
 			Operand right = visitExpr(data, ts_node_child(node, 2));
 			right = saveToVarIfLiteral(data, right);
 			addStmt(data, createCompareToConstant(data, right, 0));
 
 			u32 falseLabelNum = nextLabelNum(data);
-			Stmt* je = arenaPushStructZero(data->arena, Stmt);
-			je->kind = Stmt_JumpEq;
-			je->jump.labelNum = falseLabelNum;
-			addStmt(data, je);
+			addStmt(data, createJump(data, Stmt_JumpEq, falseLabelNum));
 
 			addStmt(data, createLabel(data, trueLabelNum));
 
 			addStmt(data, createAssignConstantToReg(data, Reg_Eax, 1));
 
 			u32 endLabelNum = nextLabelNum(data);
-			Stmt* jump = arenaPushStructZero(data->arena, Stmt);
-			jump->kind = Stmt_Jump;
-			jump->jump.labelNum = endLabelNum;
-			addStmt(data, jump);
+			addStmt(data, createJump(data, Stmt_Jump, endLabelNum));
 
 			addStmt(data, createLabel(data, falseLabelNum));
 
@@ -525,21 +516,13 @@ Operand visitExpr(VisitData* data, TSNode node) {
 		TSSymbol firstChildSymbol = ts_node_symbol(ts_node_child(node, 0));
 		if (firstChildSymbol == anon_sym_DASH) {
 			Operand inner = visitExpr(data, ts_node_child(node, 1));
-			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-			stmt->kind = Stmt_Assignment;
-			stmt->assign.op = Operator_Negate;
-			stmt->assign.dest = nextTemporaryVar(data);
-			stmt->assign.operands[0] = inner;
+			Stmt* stmt = createUnaryOp(data, Operator_Negate, inner);
 			addStmt(data, stmt);
 			return stmt->assign.dest;
 		} else if (firstChildSymbol == anon_sym_BANG) {
 			Operand inner = visitExpr(data, ts_node_child(node, 1));
 			inner = saveToVarIfLiteral(data, inner);
-			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-			stmt->kind = Stmt_Assignment;
-			stmt->assign.op = Operator_LogicalNot;
-			stmt->assign.dest = nextTemporaryVar(data);
-			stmt->assign.operands[0] = inner;
+			Stmt* stmt = createUnaryOp(data, Operator_LogicalNot, inner);
 			addStmt(data, stmt);
 			return stmt->assign.dest;
 		} else {
