@@ -101,6 +101,7 @@ struct FuncBody {
 	Stmt* first;
 	Stmt* last;
 	DeclaredVar* varFirst;
+	u32 funcEndLabelNum;
 };
 
 struct LineTable {
@@ -1103,12 +1104,10 @@ void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 		} else if (stmt->kind == Stmt_Return) {
 			fprintf(out, "\tmov\teax, ");
 			writeOperand(out, stmt->ret.operand, varSlots, true);
-			if (stmt->ret.operand.kind == Operand_IntLiteral) {
-				fprintf(out, "\tmov\teax, %d\n", stmt->ret.operand.intValue);
-			} else {
-				u32 operandOffset = getRspOffsetForVar(varSlots, stmt->ret.operand);
-				fprintf(out, "\tmov\teax, dword ptr [rsp + %d]\n", operandOffset);
-			}
+
+			// This will add a jump even if the label follows immediately.
+			// It does not matter for now. We can later make a pass to remove it.
+			fprintf(out, "\tjmp\t.L%d\n", funcBody->funcEndLabelNum);
 		} else if (stmt->kind == Stmt_MoveZeroExtend) {
 			writeInstruction2Operands(out, varSlots, "movzx", stmt->assign.dest, stmt->assign.operands[0]);
 		} else if (stmt->kind == Stmt_Compare) {
@@ -1133,6 +1132,7 @@ void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 			}
 		}
 	}
+	fprintf(out, ".L%d:\n", funcBody->funcEndLabelNum);
 	fprintf(out, "\tadd\trsp, %d\n", varSlots.slotsSpace);
 
 	endTemporaryMemory(temp);
@@ -1228,6 +1228,7 @@ int main(int argc, char** argv) {
 		.funcBody = arenaPushStructZero(&arena, FuncBody),
 		.sourceCodeData = sourceCodeData,
 	};
+	visitData.funcBody->funcEndLabelNum = nextLabelNum(&visitData);
 
 	visitRoot(&visitData, ts_tree_root_node(tree));
 

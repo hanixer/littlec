@@ -1,3 +1,22 @@
+Next constructs:
+* Return
+	* Add end function label.
+	* When return stmt is encountered, move expression to eax and jump to the end label.
+* Ternary operator
+* While loop
+* Do while loop
+* For loop
+* Break
+* Continue
+* Function declaration and call
+* Arrays
+* Structs
+* Call external functions
+
+
+
+
+
 Unimplemented binary operations (and their single correspondent operations):
 * `%=`
 * `<<=`
