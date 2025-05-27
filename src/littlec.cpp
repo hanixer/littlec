@@ -591,6 +591,11 @@ struct LabelInfo {
 	bool used;
 };
 
+LabelInfo createLabelInfo(VisitData* data) {
+	LabelInfo labelInfo = {nextLabelNum(data), false};
+	return labelInfo;
+}
+
 u32 pickLabel(bool jumpOnTrue, LabelInfo* thenLabel, LabelInfo* elseLabel) {
 	if (jumpOnTrue) {
 		thenLabel->used = true;
@@ -655,14 +660,14 @@ void visitCondition(VisitData* data, TSNode node, bool jumpOnTrue, LabelInfo* th
 			u32 labelNum = pickLabel(jumpOnTrue, thenLabel, elseLabel);
 			addStmt(data, createJump(data, jumpKind, labelNum));
 		} else if (op == Operator_LogicalAnd) {
-			LabelInfo andThenLabel = {nextLabelNum(data), false};
+			LabelInfo andThenLabel = createLabelInfo(data);
 			visitCondition(data, ts_node_child(node, 0), false, &andThenLabel, elseLabel);
 			if (andThenLabel.used) {
 				addStmt(data, createLabel(data, andThenLabel.labelNum));
 			}
 			visitCondition(data, ts_node_child(node, 2), jumpOnTrue, thenLabel, elseLabel);
 		} else if (op == Operator_LogicalOr) {
-			LabelInfo orElseLabel = {nextLabelNum(data), false};
+			LabelInfo orElseLabel = createLabelInfo(data);
 			visitCondition(data, ts_node_child(node, 0), true, thenLabel, &orElseLabel);
 			if (orElseLabel.used) {
 				addStmt(data, createLabel(data, orElseLabel.labelNum));
@@ -729,8 +734,8 @@ void visitStmt(VisitData* data, TSNode node) {
 			// je endLabel
 			// do if body
 			// endLabel:
-			LabelInfo thenLabel = {nextLabelNum(data), false};
-			LabelInfo endLabel = {nextLabelNum(data), false};
+			LabelInfo thenLabel = createLabelInfo(data);
+			LabelInfo endLabel = createLabelInfo(data);
 			visitCondition(data, condNode, false, &thenLabel, &endLabel);
 			if (thenLabel.used) {
 				addStmt(data, createLabel(data, thenLabel.labelNum));
@@ -746,8 +751,8 @@ void visitStmt(VisitData* data, TSNode node) {
 			// elseLabel:
 			// else statements
 			// endLabel:
-			LabelInfo thenLabel = {nextLabelNum(data), false};
-			LabelInfo elseLabel = {nextLabelNum(data), false};
+			LabelInfo thenLabel = createLabelInfo(data);
+			LabelInfo elseLabel = createLabelInfo(data);
 			u32 endLabelNum = nextLabelNum(data);
 
 			visitCondition(data, condNode, false, &thenLabel, &elseLabel);
@@ -763,6 +768,22 @@ void visitStmt(VisitData* data, TSNode node) {
 			visitStmt(data, elseBody);
 			addStmt(data, createLabel(data, endLabelNum));
 		}
+	} else if (symbol == sym_while_statement) {
+		// loopBegin:
+		// evaluate condition
+		// if condition is false, jump to loopEnd
+		// do body
+		// jump to loopBegin
+		// loopEnd:
+		TSNode condNode = ts_node_child_by_field_id(node, field_condition);
+		TSNode body = ts_node_child_by_field_id(node, field_body);
+		LabelInfo loopBeginLabel = createLabelInfo(data);
+		LabelInfo loopEndLabel = createLabelInfo(data);
+		addStmt(data, createLabel(data, loopBeginLabel.labelNum));
+		visitCondition(data, condNode, false, &loopBeginLabel, &loopEndLabel);
+		visitStmt(data, body);
+		addStmt(data, createJump(data, Stmt_Jump, loopBeginLabel.labelNum));
+		addStmt(data, createLabel(data, loopEndLabel.labelNum));
 	}
 }
 

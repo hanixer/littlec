@@ -1,13 +1,11 @@
 Next constructs:
-* Return
-	* Add end function label.
-	* When return stmt is encountered, move expression to eax and jump to the end label.
-* Ternary operator
+* VVV Return
 * While loop
-* Do while loop
-* For loop
 * Break
 * Continue
+* Ternary operator
+* Do while loop
+* For loop
 * Function declaration and call
 * Arrays
 * Structs
