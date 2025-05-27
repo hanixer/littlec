@@ -740,6 +740,14 @@ void visitStmt(VisitData* data, TSNode node) {
 			fprintf(stderr, "Break statement outside of loop.\n");
 			assert(false);
 		}
+	} else if (symbol == sym_continue_statement) {
+		if (data->loopLabels.top != NULL) {
+			u32 labelNum = data->loopLabels.top->beginLabelNum;
+			addStmt(data, createJump(data, Stmt_Jump, labelNum));
+		} else {
+			fprintf(stderr, "Continue statement outside of loop.\n");
+			assert(false);
+		}
 	} else if (symbol == sym_expression_statement) {
 		TSNode exprNode = ts_node_named_child(node, 0);
 		visitExpr(data, exprNode);
