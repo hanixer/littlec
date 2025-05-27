@@ -38,6 +38,8 @@ struct Operand {
 enum StmtKind {
 	Stmt_Assignment,
 	Stmt_Return,
+	Stmt_Break,
+	Stmt_Continue,
 	Stmt_Compare,
 	Stmt_Jump,
 	Stmt_JumpEq,
@@ -114,12 +116,24 @@ struct SourceCodeData {
 	LineTable lineTable;
 };
 
+struct LoopLabelsNode {
+	u32 beginLabelNum;
+	u32 endLabelNum;
+	LoopLabelsNode* next;
+};
+
+struct LabelStack {
+	LoopLabelsNode* top;
+	LoopLabelsNode* free;
+};
+
 struct VisitData {
 	Arena* arena;
 	FuncBody* funcBody;
 	SourceCodeData sourceCodeData;
 	u32 tempCount;
 	u32 labelCount;
+	LabelStack loopLabels;
 };
 
 void inline addStmt(FuncBody* body, Stmt* stmt) {
@@ -134,6 +148,30 @@ void inline addStmt(FuncBody* body, Stmt* stmt) {
 
 void inline addStmt(VisitData* data, Stmt* stmt) {
 	addStmt(data->funcBody, stmt);
+}
+
+void inline pushLoopLabels(VisitData* data, u32 beginLabelNum, u32 endLabelNum) {
+	if (data->loopLabels.free != NULL) {
+		LoopLabelsNode* node = data->loopLabels.free;
+		data->loopLabels.free = node->next;
+		node->beginLabelNum = beginLabelNum;
+		node->endLabelNum = endLabelNum;
+		node->next = data->loopLabels.top;
+		data->loopLabels.top = node;
+	} else {
+		LoopLabelsNode* node = arenaPushStructZero(data->arena, LoopLabelsNode);
+		node->beginLabelNum = beginLabelNum;
+		node->endLabelNum = endLabelNum;
+		node->next = data->loopLabels.top;
+		data->loopLabels.top = node;
+	}
+}
+
+void inline popLoopLabels(VisitData* data) {
+	LoopLabelsNode* node = data->loopLabels.top;
+	data->loopLabels.top = node->next;
+	node->next = data->loopLabels.free;
+	data->loopLabels.free = node;
 }
 
 void addDeclaredVar(Arena* arena, FuncBody* body, char* name) {
@@ -694,6 +732,14 @@ void visitStmt(VisitData* data, TSNode node) {
 		stmt->kind = Stmt_Return;
 		stmt->ret.operand = expr;
 		addStmt(data, stmt);
+	} else if (symbol == sym_break_statement) {
+		if (data->loopLabels.top != NULL) {
+			u32 labelNum = data->loopLabels.top->endLabelNum;
+			addStmt(data, createJump(data, Stmt_Jump, labelNum));
+		} else {
+			fprintf(stderr, "Break statement outside of loop.\n");
+			assert(false);
+		}
 	} else if (symbol == sym_expression_statement) {
 		TSNode exprNode = ts_node_named_child(node, 0);
 		visitExpr(data, exprNode);
@@ -779,11 +825,13 @@ void visitStmt(VisitData* data, TSNode node) {
 		TSNode body = ts_node_child_by_field_id(node, field_body);
 		LabelInfo loopBeginLabel = createLabelInfo(data);
 		LabelInfo loopEndLabel = createLabelInfo(data);
+		pushLoopLabels(data, loopBeginLabel.labelNum, loopEndLabel.labelNum);
 		addStmt(data, createLabel(data, loopBeginLabel.labelNum));
 		visitCondition(data, condNode, false, &loopBeginLabel, &loopEndLabel);
 		visitStmt(data, body);
 		addStmt(data, createJump(data, Stmt_Jump, loopBeginLabel.labelNum));
 		addStmt(data, createLabel(data, loopEndLabel.labelNum));
+		popLoopLabels(data);
 	}
 }
 

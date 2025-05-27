@@ -4,7 +4,7 @@ $name = $args[0]
 $file = Get-Item $name
 $dir = $file.Directory.FullName
 $basename = $file.Basename
-$exe = "$basename.exe"
+$exe = "$basename.c.exe"
 $exe = "$dir\$exe"
 Write-Output $exe
 
