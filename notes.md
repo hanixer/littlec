@@ -1,11 +1,11 @@
 Next constructs:
 * VVV Return
-* While loop
-* Break
-* Continue
-* Ternary operator
+* VVV While loop
+* VVV Break
+* VVV Continue
 * Do while loop
 * For loop
+* Ternary operator
 * Function declaration and call
 * Arrays
 * Structs

@@ -848,6 +848,22 @@ void visitStmt(VisitData* data, TSNode node) {
 		addStmt(data, createJump(data, Stmt_Jump, loopBeginLabel.labelNum));
 		addStmt(data, createLabel(data, loopEndLabel.labelNum));
 		popLoopLabels(data);
+	} else if (symbol == sym_do_statement) {
+		// loopBegin:
+		// do body
+		// evaluate condition
+		// if condition is true, jump to loopBegin
+		// loopEnd:
+		TSNode body = ts_node_child_by_field_id(node, field_body);
+		TSNode condNode = ts_node_child_by_field_id(node, field_condition);
+		LabelInfo loopBeginLabel = createLabelInfo(data);
+		LabelInfo loopEndLabel = createLabelInfo(data);
+		pushLoopLabels(data, loopBeginLabel.labelNum, loopEndLabel.labelNum);
+		addStmt(data, createLabel(data, loopBeginLabel.labelNum));
+		visitStmt(data, body);
+		visitCondition(data, condNode, true, &loopBeginLabel, &loopEndLabel);
+		addStmt(data, createLabel(data, loopEndLabel.labelNum));
+		popLoopLabels(data);
 	}
 }
 
