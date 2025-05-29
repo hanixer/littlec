@@ -436,6 +436,14 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			Stmt* assign = createAssignBinOp(data, op, expr, expr, createIntLiteral(1));
 			addStmt(data, assign);
 			return expr;
+		} else if (ts_node_symbol(ts_node_parent(node)) == sym_expression_statement) {
+			// The second check below is for the case where
+			// the node's parent is an expression statement,
+			// like: a++;
+			Operand expr = visitExpr(data, child0);
+			Stmt* assign = createAssignBinOp(data, op, expr, expr, createIntLiteral(1));
+			addStmt(data, assign);
+			return expr;
 		} else {
 			Operand expr = visitExpr(data, child0);
 			Operand temp = nextTemporaryVar(data);
@@ -1170,13 +1178,20 @@ void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 				} else {
 					opString = "add";
 				}
-				// x86 does not allow memory to memory operation,
-				// we need to pass it through intermediary register.
-				fprintf(out, "\tmov\teax, ");
-				writeOperand(out, stmt->assign.operands[0], varSlots, true);
-				fprintf(out, "\t%s\teax, ", opString);
-				writeOperand(out, stmt->assign.operands[1], varSlots, true);
-				writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
+				if ((stmt->assign.op == Operator_Plus || stmt->assign.op == Operator_Minus) &&
+					stmt->assign.operands[1].kind == Operand_IntLiteral &&
+					equal(stmt->assign.dest, stmt->assign.operands[0])) {
+					// Optimize the case where we change a variable by a constant.
+					writeInstruction2Operands(out, varSlots, opString, stmt->assign.dest, stmt->assign.operands[1]);
+				} else {
+					// x86 does not allow memory to memory operation,
+					// we need to pass it through intermediary register.
+					fprintf(out, "\tmov\teax, ");
+					writeOperand(out, stmt->assign.operands[0], varSlots, true);
+					fprintf(out, "\t%s\teax, ", opString);
+					writeOperand(out, stmt->assign.operands[1], varSlots, true);
+					writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
+				}
 			}
 		} else if (stmt->kind == Stmt_Return) {
 			fprintf(out, "\tmov\teax, ");

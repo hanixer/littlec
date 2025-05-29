@@ -17,12 +17,18 @@ def handle_file(source):
     our_exe = source + '.exe'
     clang_exe = source + '.clang.exe'
     subprocess.run([our_compiler_path, source, '-o', our_exe])
+    if not os.path.exists(our_exe):
+        return source, False
     subprocess.run(['clang.exe', '-Wno-constant-logical-operand', source, '-o', clang_exe])
     our_result = subprocess.run([our_exe])
     clang_result = subprocess.run([clang_exe])
     return source, our_result.returncode == clang_result.returncode
 
 start_time = time.time()
+
+for file in os.listdir('test'):
+    if file.endswith('.exe'):
+        os.remove(os.path.join('test', file))
 
 executor = concurrent.futures.ThreadPoolExecutor(max_workers=8)
 futures = []
