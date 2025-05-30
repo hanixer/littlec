@@ -392,6 +392,107 @@ Operator getOperatorFromSymbol(TSSymbol symbol) {
 	}
 }
 
+struct LabelInfo {
+	u32 labelNum;
+	bool used;
+};
+
+LabelInfo createLabelInfo(VisitData* data) {
+	LabelInfo labelInfo = {nextLabelNum(data), false};
+	return labelInfo;
+}
+
+u32 pickLabel(bool jumpOnTrue, LabelInfo* thenLabel, LabelInfo* elseLabel) {
+	if (jumpOnTrue) {
+		thenLabel->used = true;
+		return thenLabel->labelNum;
+	} else {
+		elseLabel->used = true;
+		return elseLabel->labelNum;
+	}
+}
+
+Operand visitExpr(VisitData* data, TSNode node);
+
+void visitSimpleCondition(VisitData* data, TSNode node, bool jumpOnTrue, LabelInfo* thenLabel, LabelInfo* elseLabel) {
+	Operand cond = visitExpr(data, node);
+	cond = saveToVarIfLiteral(data, cond);
+	addStmt(data, createCompareToConstant(data, cond, 0));
+	StmtKind jumpKind = jumpOnTrue ? Stmt_JumpNotEq : Stmt_JumpEq;
+	u32 labelNum = pickLabel(jumpOnTrue, thenLabel, elseLabel);
+	addStmt(data, createJump(data, jumpKind, labelNum));
+}
+
+// This function returns true if thenLabel is used, otherwise false.
+void visitCondition(VisitData* data, TSNode node, bool jumpOnTrue, LabelInfo* thenLabel, LabelInfo* elseLabel) {
+	if (ts_node_symbol(node) == sym_parenthesized_expression) {
+		return visitCondition(data, ts_node_named_child(node, 0), jumpOnTrue, thenLabel, elseLabel);
+	} else if (ts_node_symbol(node) == sym_binary_expression) {
+		assert(ts_node_child_count(node) == 3);
+		TSSymbol opSymbol = ts_node_symbol(ts_node_child(node, 1));
+		Operator op = getOperatorFromSymbol(opSymbol);
+		if (isComparisonOp(op)) {
+			Operand left = visitExpr(data, ts_node_child(node, 0));
+			Operand right = visitExpr(data, ts_node_child(node, 2));
+			Stmt* cmp = arenaPushStructZero(data->arena, Stmt);
+			cmp->kind = Stmt_Compare;
+			cmp->cmp.operands[0] = left;
+			cmp->cmp.operands[1] = right;
+			addStmt(data, cmp);
+			StmtKind jumpKind;
+			switch (op) {
+				case Operator_Equal:
+					jumpKind = jumpOnTrue ? Stmt_JumpEq : Stmt_JumpNotEq;
+					break;
+				case Operator_NotEqual:
+					jumpKind = jumpOnTrue ? Stmt_JumpNotEq : Stmt_JumpEq;
+					break;
+				case Operator_Greater:
+					jumpKind = jumpOnTrue ? Stmt_JumpGreater : Stmt_JumpLessEq;
+					break;
+				case Operator_Less:
+					jumpKind = jumpOnTrue ? Stmt_JumpLess : Stmt_JumpGreaterEq;
+					break;
+				case Operator_GreaterEqual:
+					jumpKind = jumpOnTrue ? Stmt_JumpGreaterEq : Stmt_JumpLess;
+					break;
+				case Operator_LessEqual:
+					jumpKind = jumpOnTrue ? Stmt_JumpLessEq : Stmt_JumpGreater;
+					break;
+				default:
+					fprintf(stderr, "Unimplemented comparison operator %d\n", op);
+					assert(false);
+					jumpKind = Stmt_JumpEq;
+					break;
+			}
+			u32 labelNum = pickLabel(jumpOnTrue, thenLabel, elseLabel);
+			addStmt(data, createJump(data, jumpKind, labelNum));
+		} else if (op == Operator_LogicalAnd) {
+			LabelInfo andThenLabel = createLabelInfo(data);
+			visitCondition(data, ts_node_child(node, 0), false, &andThenLabel, elseLabel);
+			if (andThenLabel.used) {
+				addStmt(data, createLabel(data, andThenLabel.labelNum));
+			}
+			visitCondition(data, ts_node_child(node, 2), jumpOnTrue, thenLabel, elseLabel);
+		} else if (op == Operator_LogicalOr) {
+			LabelInfo orElseLabel = createLabelInfo(data);
+			visitCondition(data, ts_node_child(node, 0), true, thenLabel, &orElseLabel);
+			if (orElseLabel.used) {
+				addStmt(data, createLabel(data, orElseLabel.labelNum));
+			}
+			visitCondition(data, ts_node_child(node, 2), jumpOnTrue, thenLabel, elseLabel);
+		} else {
+			visitSimpleCondition(data, node, jumpOnTrue, thenLabel, elseLabel);
+		}
+	} else if ((ts_node_symbol(node) == sym_unary_expression) && 
+		       (ts_node_symbol(ts_node_child(node, 0)) == anon_sym_BANG)) {
+		// Negation.
+		visitCondition(data, ts_node_child(node, 1), !jumpOnTrue, elseLabel, thenLabel);
+	} else {
+		visitSimpleCondition(data, node, jumpOnTrue, thenLabel, elseLabel);
+	}
+}
+
 Operand visitExpr(VisitData* data, TSNode node) {
 	TSSymbol nodeSymbol = ts_node_symbol(node);
 	if (nodeSymbol == sym_number_literal) {
@@ -408,6 +509,8 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			.kind = Operand_Variable,
 			.varName = name
 		};
+	} else if (nodeSymbol == sym_parenthesized_expression) {
+		return visitExpr(data, ts_node_named_child(node, 0));
 	} else if (nodeSymbol == sym_update_expression) {
 		TSNode child0 = ts_node_child(node, 0);
 		TSSymbol symbolChild0 = ts_node_symbol(child0);
@@ -466,27 +569,18 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			Operand left = visitExpr(data, ts_node_child(node, 0));
 			left = saveToVarIfLiteral(data, left);
 			addStmt(data, createCompareToConstant(data, left, 0));
-
 			u32 falseLabelNum = nextLabelNum(data); 
 			addStmt(data, createJump(data, Stmt_JumpEq, falseLabelNum));
-
 			Operand right = visitExpr(data, ts_node_child(node, 2));
 			right = saveToVarIfLiteral(data, right);
 			addStmt(data, createCompareToConstant(data, right, 0));
-
 			addStmt(data, createJump(data, Stmt_JumpEq, falseLabelNum));
-
 			addStmt(data, createAssignConstantToReg(data, Reg_Eax, 1));
-
 			u32 endLabelNum = nextLabelNum(data);
 			addStmt(data, createJump(data, Stmt_Jump, endLabelNum));
-
 			addStmt(data, createLabel(data, falseLabelNum));
-
 			addStmt(data, createAssignConstantToReg(data, Reg_Eax, 0));
-
 			addStmt(data, createLabel(data, endLabelNum));
-
 			Stmt* movzx = arenaPushStructZero(data->arena, Stmt);
 			movzx->kind = Stmt_MoveZeroExtend;
 			movzx->assign.dest.kind = Operand_Reg;
@@ -494,7 +588,6 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			movzx->assign.operands[0].kind = Operand_Reg;
 			movzx->assign.operands[0].reg = Reg_Al;
 			addStmt(data, movzx);
-
 			Stmt* finalMove = arenaPushStructZero(data->arena, Stmt);
 			finalMove->kind = Stmt_Assignment;
 			finalMove->assign.op = Operator_Assignment;
@@ -509,30 +602,20 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			Operand left = visitExpr(data, ts_node_child(node, 0));
 			left = saveToVarIfLiteral(data, left);
 			addStmt(data, createCompareToConstant(data, left, 0));
-
 			u32 trueLabelNum = nextLabelNum(data);
 			addStmt(data, createJump(data, Stmt_JumpNotEq, trueLabelNum));
-
 			Operand right = visitExpr(data, ts_node_child(node, 2));
 			right = saveToVarIfLiteral(data, right);
 			addStmt(data, createCompareToConstant(data, right, 0));
-
 			u32 falseLabelNum = nextLabelNum(data);
 			addStmt(data, createJump(data, Stmt_JumpEq, falseLabelNum));
-
 			addStmt(data, createLabel(data, trueLabelNum));
-
 			addStmt(data, createAssignConstantToReg(data, Reg_Eax, 1));
-
 			u32 endLabelNum = nextLabelNum(data);
 			addStmt(data, createJump(data, Stmt_Jump, endLabelNum));
-
 			addStmt(data, createLabel(data, falseLabelNum));
-
 			addStmt(data, createAssignConstantToReg(data, Reg_Eax, 0));
-
 			addStmt(data, createLabel(data, endLabelNum));
-
 			Stmt* movzx = arenaPushStructZero(data->arena, Stmt);
 			movzx->kind = Stmt_MoveZeroExtend;
 			movzx->assign.dest.kind = Operand_Reg;
@@ -540,7 +623,6 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			movzx->assign.operands[0].kind = Operand_Reg;
 			movzx->assign.operands[0].reg = Reg_Al;
 			addStmt(data, movzx);
-
 			Stmt* finalMove = arenaPushStructZero(data->arena, Stmt);
 			finalMove->kind = Stmt_Assignment;
 			finalMove->assign.op = Operator_Assignment;
@@ -626,110 +708,36 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			addStmt(data, stmt);
 			return stmt->assign.dest;
 		}
-	} else if (nodeSymbol == sym_parenthesized_expression) {
-		return visitExpr(data, ts_node_named_child(node, 0));
+	} else if (nodeSymbol == sym_conditional_expression) {
+		// if condition is false, jump to elseLabel
+		// do thenExpr
+		// assign to temporary variable
+		// jump to endLabel
+		// elseLabel:
+		// do elseExpr
+		// assign to temporary variable
+		// endLabel:
+		TSNode condition = ts_node_child_by_field_id(node, field_condition);
+		TSNode thenExpr = ts_node_child_by_field_id(node, field_consequence);
+		TSNode elseExpr = ts_node_child_by_field_id(node, field_alternative);
+		LabelInfo elseLabel = createLabelInfo(data);
+		u32 endLabelNum = nextLabelNum(data);
+		visitCondition(data, condition, false, NULL, &elseLabel);
+		Operand resultVar = nextTemporaryVar(data);
+		Operand thenResult = visitExpr(data, thenExpr);
+		addStmt(data, createSimpleAssign(data, resultVar, thenResult));
+		addStmt(data, createJump(data, Stmt_Jump, endLabelNum));
+		addStmt(data, createLabel(data, elseLabel.labelNum));
+		Operand elseResult = visitExpr(data, elseExpr);
+		addStmt(data, createSimpleAssign(data, resultVar, elseResult));
+		addStmt(data, createLabel(data, endLabelNum));
+		return resultVar;
 	}
 	fprintf(stderr, "Unimplemented expression case, symbol: %d\n", nodeSymbol);
 	assert(false);
 	return createIntLiteral(11223344);
 }
 
-struct LabelInfo {
-	u32 labelNum;
-	bool used;
-};
-
-LabelInfo createLabelInfo(VisitData* data) {
-	LabelInfo labelInfo = {nextLabelNum(data), false};
-	return labelInfo;
-}
-
-u32 pickLabel(bool jumpOnTrue, LabelInfo* thenLabel, LabelInfo* elseLabel) {
-	if (jumpOnTrue) {
-		thenLabel->used = true;
-		return thenLabel->labelNum;
-	} else {
-		elseLabel->used = true;
-		return elseLabel->labelNum;
-	}
-}
-
-void visitSimpleCondition(VisitData* data, TSNode node, bool jumpOnTrue, LabelInfo* thenLabel, LabelInfo* elseLabel) {
-	Operand cond = visitExpr(data, node);
-	cond = saveToVarIfLiteral(data, cond);
-	addStmt(data, createCompareToConstant(data, cond, 0));
-	StmtKind jumpKind = jumpOnTrue ? Stmt_JumpNotEq : Stmt_JumpEq;
-	u32 labelNum = pickLabel(jumpOnTrue, thenLabel, elseLabel);
-	addStmt(data, createJump(data, jumpKind, labelNum));
-}
-
-// This function returns true if thenLabel is used, otherwise false.
-void visitCondition(VisitData* data, TSNode node, bool jumpOnTrue, LabelInfo* thenLabel, LabelInfo* elseLabel) {
-	if (ts_node_symbol(node) == sym_parenthesized_expression) {
-		return visitCondition(data, ts_node_named_child(node, 0), jumpOnTrue, thenLabel, elseLabel);
-	} else if (ts_node_symbol(node) == sym_binary_expression) {
-		assert(ts_node_child_count(node) == 3);
-		TSSymbol opSymbol = ts_node_symbol(ts_node_child(node, 1));
-		Operator op = getOperatorFromSymbol(opSymbol);
-		if (isComparisonOp(op)) {
-			Operand left = visitExpr(data, ts_node_child(node, 0));
-			Operand right = visitExpr(data, ts_node_child(node, 2));
-			Stmt* cmp = arenaPushStructZero(data->arena, Stmt);
-			cmp->kind = Stmt_Compare;
-			cmp->cmp.operands[0] = left;
-			cmp->cmp.operands[1] = right;
-			addStmt(data, cmp);
-			StmtKind jumpKind;
-			switch (op) {
-				case Operator_Equal:
-					jumpKind = jumpOnTrue ? Stmt_JumpEq : Stmt_JumpNotEq;
-					break;
-				case Operator_NotEqual:
-					jumpKind = jumpOnTrue ? Stmt_JumpNotEq : Stmt_JumpEq;
-					break;
-				case Operator_Greater:
-					jumpKind = jumpOnTrue ? Stmt_JumpGreater : Stmt_JumpLessEq;
-					break;
-				case Operator_Less:
-					jumpKind = jumpOnTrue ? Stmt_JumpLess : Stmt_JumpGreaterEq;
-					break;
-				case Operator_GreaterEqual:
-					jumpKind = jumpOnTrue ? Stmt_JumpGreaterEq : Stmt_JumpLess;
-					break;
-				case Operator_LessEqual:
-					jumpKind = jumpOnTrue ? Stmt_JumpLessEq : Stmt_JumpGreater;
-					break;
-				default:
-					fprintf(stderr, "Unimplemented comparison operator %d\n", op);
-					assert(false);
-					jumpKind = Stmt_JumpEq;
-					break;
-			}
-			u32 labelNum = pickLabel(jumpOnTrue, thenLabel, elseLabel);
-			addStmt(data, createJump(data, jumpKind, labelNum));
-		} else if (op == Operator_LogicalAnd) {
-			LabelInfo andThenLabel = createLabelInfo(data);
-			visitCondition(data, ts_node_child(node, 0), false, &andThenLabel, elseLabel);
-			if (andThenLabel.used) {
-				addStmt(data, createLabel(data, andThenLabel.labelNum));
-			}
-			visitCondition(data, ts_node_child(node, 2), jumpOnTrue, thenLabel, elseLabel);
-		} else if (op == Operator_LogicalOr) {
-			LabelInfo orElseLabel = createLabelInfo(data);
-			visitCondition(data, ts_node_child(node, 0), true, thenLabel, &orElseLabel);
-			if (orElseLabel.used) {
-				addStmt(data, createLabel(data, orElseLabel.labelNum));
-			}
-			visitCondition(data, ts_node_child(node, 2), jumpOnTrue, thenLabel, elseLabel);
-		} else {
-			visitSimpleCondition(data, node, jumpOnTrue, thenLabel, elseLabel);
-		}
-	} else if (ts_node_symbol(node) == sym_unary_expression && ts_node_symbol(ts_node_child(node, 0)) == anon_sym_BANG) {
-		visitCondition(data, ts_node_child(node, 1), !jumpOnTrue, elseLabel, thenLabel);
-	} else {
-		visitSimpleCondition(data, node, jumpOnTrue, thenLabel, elseLabel);
-	}
-}
 
 void visitStmt(VisitData* data, TSNode node) {
 	TSSymbol symbol = ts_node_symbol(node);
