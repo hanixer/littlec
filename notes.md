@@ -3,7 +3,7 @@ Next constructs:
 * VVV While loop
 * VVV Break
 * VVV Continue
-* Do while loop
+* VVV Do while loop
 * For loop
 * Ternary operator
 * Function declaration and call
