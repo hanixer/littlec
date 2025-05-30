@@ -629,7 +629,9 @@ Operand visitExpr(VisitData* data, TSNode node) {
 	} else if (nodeSymbol == sym_parenthesized_expression) {
 		return visitExpr(data, ts_node_named_child(node, 0));
 	}
-	return {};
+	fprintf(stderr, "Unimplemented expression case, symbol: %d\n", nodeSymbol);
+	assert(false);
+	return createIntLiteral(11223344);
 }
 
 struct LabelInfo {
@@ -863,12 +865,16 @@ void visitStmt(VisitData* data, TSNode node) {
 		TSNode body = ts_node_child_by_field_id(node, field_body);
 		LabelInfo loopBeginLabel = createLabelInfo(data);
 		LabelInfo loopEndLabel = createLabelInfo(data);
-		visitStmt(data, initializer);
+		if (!ts_node_is_null(initializer)) {
+			visitStmt(data, initializer);
+		}
 		pushLoopLabels(data, loopBeginLabel.labelNum, loopEndLabel.labelNum);
 		addStmt(data, createLabel(data, loopBeginLabel.labelNum));
 		visitCondition(data, condition, false, &loopBeginLabel, &loopEndLabel);
 		visitStmt(data, body);
-		visitExpr(data, update);
+		if (!ts_node_is_null(update)) {
+			visitExpr(data, update);
+		}
 		addStmt(data, createJump(data, Stmt_Jump, loopBeginLabel.labelNum));
 		addStmt(data, createLabel(data, loopEndLabel.labelNum));
 	} else if (symbol == sym_do_statement) {
@@ -887,13 +893,18 @@ void visitStmt(VisitData* data, TSNode node) {
 		visitCondition(data, condNode, true, &loopBeginLabel, &loopEndLabel);
 		addStmt(data, createLabel(data, loopEndLabel.labelNum));
 		popLoopLabels(data);
+	} else {
+		fprintf(stderr, "Unimplemented statement case, symbol: %d\n", symbol);
+		assert(false);
 	}
 }
 
 void visitBody(VisitData* data, TSNode node) {
 	for (u32 i = 0; i < ts_node_named_child_count(node); i++) {
 		TSNode stmtNode = ts_node_named_child(node, i);
-		visitStmt(data, stmtNode);
+		if (ts_node_symbol(stmtNode) != sym_comment) {
+			visitStmt(data, stmtNode);
+		}
 	}
 }
 

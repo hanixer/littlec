@@ -5,6 +5,7 @@ Next constructs:
 * VVV Continue
 * VVV Do while loop
 * For loop
+* Local variables with the same name in different scopes.
 * Ternary operator
 * Function declaration and call
 * Arrays
