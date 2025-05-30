@@ -4,13 +4,13 @@ Next constructs:
 * VVV Break
 * VVV Continue
 * VVV Do while loop
-* For loop
-* Local variables with the same name in different scopes.
+* VVV For loop
 * Ternary operator
 * Function declaration and call
 * Arrays
 * Structs
 * Call external functions
+* Local variables with the same name in different scopes.
 
 
 
