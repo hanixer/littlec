@@ -159,7 +159,7 @@ void inline pushLoopLabels(VisitData* data, u32 beginLabelNum, u32 endLabelNum) 
 		node->next = data->loopLabels.top;
 		data->loopLabels.top = node;
 	} else {
-		LoopLabelsNode* node = arenaPushStructZero(data->arena, LoopLabelsNode);
+		LoopLabelsNode* node = arenaPushStruct(data->arena, LoopLabelsNode);
 		node->beginLabelNum = beginLabelNum;
 		node->endLabelNum = endLabelNum;
 		node->next = data->loopLabels.top;
@@ -175,7 +175,7 @@ void inline popLoopLabels(VisitData* data) {
 }
 
 void addDeclaredVar(Arena* arena, FuncBody* body, char* name) {
-	DeclaredVar* var = arenaPushStructZero(arena, DeclaredVar);
+	DeclaredVar* var = arenaPushStruct(arena, DeclaredVar);
 	var->name = name;
 	var->next = body->varFirst;
 	body->varFirst = var;
@@ -230,7 +230,7 @@ char* copyNodeString(Arena* arena, SourceCodeData sourceData, TSNode node) {
 	u32 start = pointToFlatIndex(sourceData.lineTable, ts_node_start_point(node));
 	u32 end = pointToFlatIndex(sourceData.lineTable, ts_node_end_point(node));
 	u32 length = end - start;
-	char* result = arenaPushArrayZero(arena, char, length + 1);
+	char* result = arenaPushArray(arena, char, length + 1);
 	copyString(sourceData.source + start, result, end - start);
 	return result;
 }
@@ -250,7 +250,7 @@ u32 nextLabelNum(VisitData* data) {
 
 Operand saveToVarIfLiteral(VisitData* data, Operand literal) {
 	if (literal.kind == Operand_IntLiteral) {
-		Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+		Stmt* stmt = arenaPushStruct(data->arena, Stmt);
 		stmt->kind = Stmt_Assignment;
 		stmt->assign.op = Operator_Assignment;
 		stmt->assign.dest = nextTemporaryVar(data);
@@ -263,7 +263,7 @@ Operand saveToVarIfLiteral(VisitData* data, Operand literal) {
 }
 
 Stmt* createCompareToConstant(VisitData* data, Operand operand, int constant) {
-	Stmt* cmp = arenaPushStructZero(data->arena, Stmt);
+	Stmt* cmp = arenaPushStruct(data->arena, Stmt);
 	cmp->kind = Stmt_Compare;
 	cmp->cmp.operands[0] = operand;
 	cmp->cmp.operands[1] = {
@@ -274,7 +274,7 @@ Stmt* createCompareToConstant(VisitData* data, Operand operand, int constant) {
 }
 
 Stmt* createAssignConstantToReg(VisitData* data, Reg reg, int constant) {
-	Stmt* mov = arenaPushStructZero(data->arena, Stmt);
+	Stmt* mov = arenaPushStruct(data->arena, Stmt);
 	mov->kind = Stmt_Assignment;
 	mov->assign.op = Operator_Assignment;
 	mov->assign.dest.kind = Operand_Reg;
@@ -309,7 +309,7 @@ Operand createIntLiteral(int intValue) {
 }
 
 Stmt* createAssignBinOp(VisitData* data, Operator op, Operand dest, Operand left, Operand right) {
-	Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+	Stmt* stmt = arenaPushStruct(data->arena, Stmt);
 	stmt->kind = Stmt_Assignment;
 	stmt->assign.op = op;
 	stmt->assign.dest = dest;
@@ -328,7 +328,7 @@ Stmt* createAssignBinOp(VisitData* data, Operator op, Operand dest, Operand left
 }
 
 Stmt* createUnaryOp(VisitData* data, Operator op, Operand operand, Operand* resultVar) {
-	Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+	Stmt* stmt = arenaPushStruct(data->arena, Stmt);
 	stmt->kind = Stmt_Assignment;
 	stmt->assign.op = op;
 	stmt->assign.dest = (resultVar != NULL) ?
@@ -339,7 +339,7 @@ Stmt* createUnaryOp(VisitData* data, Operator op, Operand operand, Operand* resu
 }
 
 Stmt* createSimpleAssign(VisitData* data, Operand left, Operand right) {
-	Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+	Stmt* stmt = arenaPushStruct(data->arena, Stmt);
 	stmt->kind = Stmt_Assignment;
 	stmt->assign.op = Operator_Assignment;
 	stmt->assign.dest = left;
@@ -348,14 +348,14 @@ Stmt* createSimpleAssign(VisitData* data, Operand left, Operand right) {
 }
 
 Stmt* createLabel(VisitData* data, u32 labelNum) {
-	Stmt* endLabel = arenaPushStructZero(data->arena, Stmt);
+	Stmt* endLabel = arenaPushStruct(data->arena, Stmt);
 	endLabel->kind = Stmt_Label;
 	endLabel->label.labelNum = labelNum;
 	return endLabel;
 }
 
 Stmt* createJump(VisitData* data, StmtKind jumpKind, u32 labelNum) {
-	Stmt* jump = arenaPushStructZero(data->arena, Stmt);
+	Stmt* jump = arenaPushStruct(data->arena, Stmt);
 	jump->kind = jumpKind;
 	jump->jump.labelNum = labelNum;
 	return jump;
@@ -436,7 +436,7 @@ void visitCondition(VisitData* data, TSNode node, bool jumpOnTrue, LabelInfo* th
 		if (isComparisonOp(op)) {
 			Operand left = visitExpr(data, ts_node_child(node, 0));
 			Operand right = visitExpr(data, ts_node_child(node, 2));
-			Stmt* cmp = arenaPushStructZero(data->arena, Stmt);
+			Stmt* cmp = arenaPushStruct(data->arena, Stmt);
 			cmp->kind = Stmt_Compare;
 			cmp->cmp.operands[0] = left;
 			cmp->cmp.operands[1] = right;
@@ -600,14 +600,14 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 			addStmt(data, createLabel(data, falseLabelNum));
 			addStmt(data, createAssignConstantToReg(data, Reg_Eax, 0));
 			addStmt(data, createLabel(data, endLabelNum));
-			Stmt* movzx = arenaPushStructZero(data->arena, Stmt);
+			Stmt* movzx = arenaPushStruct(data->arena, Stmt);
 			movzx->kind = Stmt_MoveZeroExtend;
 			movzx->assign.dest.kind = Operand_Reg;
 			movzx->assign.dest.reg = Reg_Eax;
 			movzx->assign.operands[0].kind = Operand_Reg;
 			movzx->assign.operands[0].reg = Reg_Al;
 			addStmt(data, movzx);
-			Stmt* finalMove = arenaPushStructZero(data->arena, Stmt);
+			Stmt* finalMove = arenaPushStruct(data->arena, Stmt);
 			finalMove->kind = Stmt_Assignment;
 			finalMove->assign.op = Operator_Assignment;
 			finalMove->assign.dest = (resultVar != NULL) ? 
@@ -637,14 +637,14 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 			addStmt(data, createLabel(data, falseLabelNum));
 			addStmt(data, createAssignConstantToReg(data, Reg_Eax, 0));
 			addStmt(data, createLabel(data, endLabelNum));
-			Stmt* movzx = arenaPushStructZero(data->arena, Stmt);
+			Stmt* movzx = arenaPushStruct(data->arena, Stmt);
 			movzx->kind = Stmt_MoveZeroExtend;
 			movzx->assign.dest.kind = Operand_Reg;
 			movzx->assign.dest.reg = Reg_Eax;
 			movzx->assign.operands[0].kind = Operand_Reg;
 			movzx->assign.operands[0].reg = Reg_Al;
 			addStmt(data, movzx);
-			Stmt* finalMove = arenaPushStructZero(data->arena, Stmt);
+			Stmt* finalMove = arenaPushStruct(data->arena, Stmt);
 			finalMove->kind = Stmt_Assignment;
 			finalMove->assign.op = Operator_Assignment;
 			finalMove->assign.dest = (resultVar != NULL) ?
@@ -720,7 +720,7 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 					assert(false);
 					break;
 			}
-			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+			Stmt* stmt = arenaPushStruct(data->arena, Stmt);
 			stmt->kind = Stmt_Assignment;
 			stmt->assign.op = op;
 			stmt->assign.dest = {
@@ -782,7 +782,7 @@ void visitStmt(VisitData* data, TSNode node) {
 		assert(ts_node_named_child_count(node) == 1);
 		TSNode exprNode = ts_node_named_child(node, 0);
 		Operand expr = visitExpr(data, exprNode);
-		Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
+		Stmt* stmt = arenaPushStruct(data->arena, Stmt);
 		stmt->kind = Stmt_Return;
 		stmt->ret.operand = expr;
 		addStmt(data, stmt);
@@ -962,9 +962,9 @@ void visitRoot(VisitData* data, TSNode node) {
 void findAndExecuteClang(Arena* arena, char* asmFile, char* outputFile) {
 	DWORD size = GetEnvironmentVariableA("PATH", NULL, 0) + 1;
 	TemproraryMemory temporary = beginTemporaryMemory(arena);
-	char* pathVar = arenaPushArrayZero(arena, char, (u64)size);
+	char* pathVar = arenaPushArray(arena, char, (u64)size);
 	if (GetEnvironmentVariableA("PATH", pathVar, size)) {
-		char* possiblePath = arenaPushArrayZero(arena, char, MAX_PATH);
+		char* possiblePath = arenaPushArray(arena, char, MAX_PATH);
 		const char* clangExe = "\\clang.exe";
 		u64 clangExeLen = strlen(clangExe);
 		while (true) {
@@ -1049,7 +1049,7 @@ bool equal(Operand operand1, Operand operand2) {
 }
 
 void addSlot(Arena* arena, VarSlots* slots, Operand var) {
-	VarSlot* slot = arenaPushStructZero(arena, VarSlot);
+	VarSlot* slot = arenaPushStruct(arena, VarSlot);
 	slot->var = var;
 	slot->index = slots->slotsCount;
 	slots->slotsCount++;
@@ -1329,9 +1329,9 @@ char* readEntireFile(Arena* arena, const char* filePath) {
 	fseek(file, 0, SEEK_END);
 	u32 pos = ftell(file);
 	fseek(file, 0, SEEK_SET);
-	char* result = arenaPushArrayZero(arena, char, pos + 1);
+	char* result = arenaPushArray(arena, char, pos + 1);
 	TemproraryMemory temp = beginTemporaryMemory(arena);
-	char* content = arenaPushArrayZero(arena, char, pos + 1);
+	char* content = arenaPushArray(arena, char, pos + 1);
 	fread(content, 1, pos, file);
 	for (u32 i = 0, j = 0; j < pos + 1; j++) {
 		if (content[j] == '\r') {
@@ -1379,7 +1379,7 @@ int main(int argc, char** argv) {
 	}
 	LineTable lineTable;
 	lineTable.count = lineCount;
-	lineTable.linesOffsets = arenaPushArrayZero(&arena, u32, lineCount);
+	lineTable.linesOffsets = arenaPushArray(&arena, u32, lineCount);
 	u32 sourceLength = strlen(fileData);
 	for (u32 charIndex = 0, lineIndex = 1; charIndex < sourceLength; charIndex++) {
 		if (fileData[charIndex] == '\n') {
@@ -1406,7 +1406,7 @@ int main(int argc, char** argv) {
 	sourceCodeData.lineTable = lineTable;
 	VisitData visitData = {
 		.arena = &arena,
-		.funcBody = arenaPushStructZero(&arena, FuncBody),
+		.funcBody = arenaPushStruct(&arena, FuncBody),
 		.sourceCodeData = sourceCodeData,
 	};
 	visitData.funcBody->funcEndLabelNum = nextLabelNum(&visitData);

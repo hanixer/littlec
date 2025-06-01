@@ -32,8 +32,8 @@ Arena createArena(u64 size) {
 	return result;
 }
 
-#define arenaPushArrayZero(arena, T, count) (T*)arenaPushZero_(arena, sizeof(T) * (count))
-#define arenaPushStructZero(arena, T) (T*)arenaPushZero_(arena, sizeof(T))
+#define arenaPushArray(arena, T, count) (T*)arenaPushZero_(arena, sizeof(T) * (count))
+#define arenaPushStruct(arena, T) (T*)arenaPushZero_(arena, sizeof(T))
 
 TemproraryMemory beginTemporaryMemory(Arena* arena) {
 	TemproraryMemory result = {
@@ -73,7 +73,7 @@ void concatenate(char* string1, char* string2, char* dest) {
 char* concatenate(Arena* arena, char* a, char* b) {
 	u64 lengthA = strlen(a);
 	u64 lengthB = strlen(b);
-	char* result = arenaPushArrayZero(arena, char, lengthA + lengthB + 1);
+	char* result = arenaPushArray(arena, char, lengthA + lengthB + 1);
 	copyString(a, result, lengthA);
 	copyString(b, result + lengthA, lengthB);
 	return result;
@@ -84,7 +84,7 @@ char* formatString(Arena* arena, const char* fmt, ...) {
 
 	va_start(args, fmt);
 	int length = vsnprintf(NULL, 0, fmt, args) + 1;
-	char* result = arenaPushArrayZero(arena, char, length);
+	char* result = arenaPushArray(arena, char, length);
 	va_end(args);
 
 	va_start(args, fmt);
