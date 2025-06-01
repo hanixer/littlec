@@ -1365,7 +1365,7 @@ int main(int argc, char** argv) {
 	char* substring = strstr(outputFile, ".exe");
 	assert(substring != NULL);
 	int outputNameLength = substring - outputFile;
-	char* asmFile = (char*)arenaPushZero_(&arena, outputNameLength + 3); // .s + 0 terminate.
+	char* asmFile = arenaPushArray(&arena, char, outputNameLength + 3);
 	memcpy(asmFile, outputFile, outputNameLength);
 	memcpy(asmFile + outputNameLength, ".s", 3);
 

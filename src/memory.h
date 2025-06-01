@@ -9,7 +9,7 @@
 
 struct Arena {
 	u8* base;
-	u64 used;
+	u64 offset;
 };
 
 struct TemproraryMemory {
@@ -17,34 +17,39 @@ struct TemproraryMemory {
 	u64 saved;
 };
 
-u8* arenaPushZero_(Arena* arena, u64 count) {
-	u8* result = arena->base + arena->used;
-	arena->used += count;
+u8* arenaPushZero_(Arena* arena, u64 count, u64 alignment) {
+	u32 minus1 = alignment - 1;
+	arena->offset = (arena->offset + minus1) & (~(minus1));
+	u8* result = arena->base + arena->offset;
+	arena->offset += count;
 	memset(result, 0, count);
 	return result;
 }
 
 Arena createArena(u64 size) {
-	Arena result = {
-		(u8*)malloc(size),
-		0
-	};
+	Arena result;
+	result.offset = 0;
+	result.base = (u8*)VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+	if (result.base == 0) {
+		fprintf(stderr, "Arena allocation failed, code %lu\n", GetLastError());
+		assert(false);
+	}
 	return result;
 }
 
-#define arenaPushArray(arena, T, count) (T*)arenaPushZero_(arena, sizeof(T) * (count))
-#define arenaPushStruct(arena, T) (T*)arenaPushZero_(arena, sizeof(T))
+#define arenaPushArray(arena, T, count) (T*)arenaPushZero_(arena, sizeof(T) * (count), 8)
+#define arenaPushStruct(arena, T) (T*)arenaPushZero_(arena, sizeof(T), 8)
 
 TemproraryMemory beginTemporaryMemory(Arena* arena) {
 	TemproraryMemory result = {
 		arena,
-		arena->used,
+		arena->offset,
 	};
 	return result;
 }
 
 void endTemporaryMemory(TemproraryMemory temp) {
-	temp.arena->used = temp.saved;
+	temp.arena->offset = temp.saved;
 }
 
 void copyString(const char* source, char* destination, u64 count) {
