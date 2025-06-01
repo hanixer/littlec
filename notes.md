@@ -13,6 +13,19 @@ Next constructs:
 * Local variables with the same name in different scopes.
 
 
+Temp vars for increment
+We want to not produce unneded temp vars for increments in loops.
+Perhaps, we can pass no resultVar to visitExpr for increments, when we don't need it.
+Then we will realize we don't need to create a temp.
+But how do we decide when to create a variable? For example, (i++) + a.
+It does not make sense to create temp var for each binop subexpression.
+We can pass usedAsExpr.
+
+
+Temp vars
+For some expressions, we are producing a lot of temporary variables.
+A possible way to reduce the number of temporaries is to pass resulting
+variable to visitExpr.
 
 
 

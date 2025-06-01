@@ -327,11 +327,13 @@ Stmt* createAssignBinOp(VisitData* data, Operator op, Operand dest, Operand left
 	return stmt;
 }
 
-Stmt* createUnaryOp(VisitData* data, Operator op, Operand operand) {
+Stmt* createUnaryOp(VisitData* data, Operator op, Operand operand, Operand* resultVar) {
 	Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
 	stmt->kind = Stmt_Assignment;
 	stmt->assign.op = op;
-	stmt->assign.dest = nextTemporaryVar(data);
+	stmt->assign.dest = (resultVar != NULL) ?
+		*resultVar :
+		nextTemporaryVar(data);
 	stmt->assign.operands[0] = operand;
 	return stmt;
 }
@@ -412,7 +414,7 @@ u32 pickLabel(bool jumpOnTrue, LabelInfo* thenLabel, LabelInfo* elseLabel) {
 	}
 }
 
-Operand visitExpr(VisitData* data, TSNode node);
+Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar = NULL);
 
 void visitSimpleCondition(VisitData* data, TSNode node, bool jumpOnTrue, LabelInfo* thenLabel, LabelInfo* elseLabel) {
 	Operand cond = visitExpr(data, node);
@@ -493,24 +495,35 @@ void visitCondition(VisitData* data, TSNode node, bool jumpOnTrue, LabelInfo* th
 	}
 }
 
-Operand visitExpr(VisitData* data, TSNode node) {
+inline Operand assignToVarIfNeededAndReturn(VisitData* data, Operand expr, Operand* resultVar) {
+	if (resultVar != NULL) {
+		addStmt(data, createSimpleAssign(data, *resultVar, expr));
+		return *resultVar;
+	} else {
+		return expr;
+	}
+}
+
+Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 	TSSymbol nodeSymbol = ts_node_symbol(node);
 	if (nodeSymbol == sym_number_literal) {
 		char buf[256] = {};
 		copyNodeString(data->sourceCodeData, node, buf);
 		int literal = atoi(buf);
-		return {
+		Operand expr = {
 			.kind = Operand_IntLiteral,
 			.intValue = literal
 		};
+		return assignToVarIfNeededAndReturn(data, expr, resultVar);
 	} else if (nodeSymbol == sym_identifier) {
 		char* name = copyNodeString(data->arena, data->sourceCodeData, node);
-		return {
+		Operand expr = {
 			.kind = Operand_Variable,
 			.varName = name
 		};
+		return assignToVarIfNeededAndReturn(data, expr, resultVar);
 	} else if (nodeSymbol == sym_parenthesized_expression) {
-		return visitExpr(data, ts_node_named_child(node, 0));
+		return visitExpr(data, ts_node_named_child(node, 0), resultVar);
 	} else if (nodeSymbol == sym_update_expression) {
 		TSNode child0 = ts_node_child(node, 0);
 		TSSymbol symbolChild0 = ts_node_symbol(child0);
@@ -538,29 +551,35 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			Operand expr = visitExpr(data, child1);
 			Stmt* assign = createAssignBinOp(data, op, expr, expr, createIntLiteral(1));
 			addStmt(data, assign);
-			return expr;
+			return assignToVarIfNeededAndReturn(data, expr, resultVar);
 		} else if (ts_node_symbol(ts_node_parent(node)) == sym_expression_statement) {
-			// The second check below is for the case where
+			// The case where
 			// the node's parent is an expression statement,
 			// like: a++;
+			// TODO: very similar to the previous branch.
 			Operand expr = visitExpr(data, child0);
 			Stmt* assign = createAssignBinOp(data, op, expr, expr, createIntLiteral(1));
 			addStmt(data, assign);
-			return expr;
+			return assignToVarIfNeededAndReturn(data, expr, resultVar);
 		} else {
 			Operand expr = visitExpr(data, child0);
-			Operand temp = nextTemporaryVar(data);
-			Stmt* assign1 = createSimpleAssign(data, temp, expr);
-			addStmt(data, assign1);
-			Stmt* assign2 = createAssignBinOp(data, op, expr, expr, createIntLiteral(1));
-			addStmt(data, assign2);
-			return temp;
+			Operand finalResult = (resultVar != NULL) ?
+				*resultVar :
+				nextTemporaryVar(data);
+			addStmt(data, createSimpleAssign(data, finalResult, expr));
+			addStmt(data, createAssignBinOp(data, op, expr, expr, createIntLiteral(1)));
+			return finalResult;
 		}
 	} else if (nodeSymbol == sym_comma_expression) {
-		Operand left = visitExpr(data, ts_node_named_child(node, 0));
+		visitExpr(data, ts_node_named_child(node, 0));
 		Operand right = visitExpr(data, ts_node_named_child(node, 1));
-		Operand result = saveToVarIfLiteral(data, right);
-		return result;
+		if (resultVar != NULL) {
+			addStmt(data, createSimpleAssign(data, *resultVar, right));
+			return *resultVar;
+		} else {
+			Operand result = saveToVarIfLiteral(data, right);
+			return result;
+		}
 	} else if (nodeSymbol == sym_binary_expression) {
 		assert(ts_node_child_count(node) == 3);
 		TSSymbol opSymbol = ts_node_symbol(ts_node_child(node, 1));
@@ -591,7 +610,9 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			Stmt* finalMove = arenaPushStructZero(data->arena, Stmt);
 			finalMove->kind = Stmt_Assignment;
 			finalMove->assign.op = Operator_Assignment;
-			finalMove->assign.dest = nextTemporaryVar(data);
+			finalMove->assign.dest = (resultVar != NULL) ? 
+				*resultVar : 
+				nextTemporaryVar(data);
 			finalMove->assign.operands[0] = {
 				.kind = Operand_Reg,
 				.reg = Reg_Eax
@@ -626,7 +647,9 @@ Operand visitExpr(VisitData* data, TSNode node) {
 			Stmt* finalMove = arenaPushStructZero(data->arena, Stmt);
 			finalMove->kind = Stmt_Assignment;
 			finalMove->assign.op = Operator_Assignment;
-			finalMove->assign.dest = nextTemporaryVar(data);
+			finalMove->assign.dest = (resultVar != NULL) ?
+				*resultVar :
+				nextTemporaryVar(data);
 			finalMove->assign.operands[0] = {
 				.kind = Operand_Reg,
 				.reg = Reg_Eax
@@ -636,45 +659,50 @@ Operand visitExpr(VisitData* data, TSNode node) {
 		} else {
 			Operand left = visitExpr(data, ts_node_child(node, 0));
 			Operand right = visitExpr(data, ts_node_child(node, 2));
-			Stmt* stmt = createAssignBinOp(data, op, nextTemporaryVar(data), left, right);
+			Operand dest = (resultVar != NULL) ?
+				*resultVar :
+				nextTemporaryVar(data);
+			Stmt* stmt = createAssignBinOp(data, op, dest, left, right);
 			addStmt(data, stmt);
-			return stmt->assign.dest;
+			return dest;
 		}
 	} else if (nodeSymbol == sym_unary_expression) {
 		assert(ts_node_child_count(node) == 2);
-		TSSymbol firstChildSymbol = ts_node_symbol(ts_node_child(node, 0));
-		if (firstChildSymbol == anon_sym_DASH) {
+		TSSymbol opSymbol = ts_node_symbol(ts_node_child(node, 0));
+		if (opSymbol == anon_sym_DASH) {
 			Operand inner = visitExpr(data, ts_node_child(node, 1));
-			Stmt* stmt = createUnaryOp(data, Operator_Negate, inner);
+			Stmt* stmt = createUnaryOp(data, Operator_Negate, inner, resultVar);
 			addStmt(data, stmt);
 			return stmt->assign.dest;
-		} else if (firstChildSymbol == anon_sym_BANG) {
+		} else if (opSymbol == anon_sym_BANG) {
 			Operand inner = visitExpr(data, ts_node_child(node, 1));
 			inner = saveToVarIfLiteral(data, inner);
-			Stmt* stmt = createUnaryOp(data, Operator_LogicalNot, inner);
+			Stmt* stmt = createUnaryOp(data, Operator_LogicalNot, inner, resultVar);
 			addStmt(data, stmt);
 			return stmt->assign.dest;
 		} else {
+			fprintf(stderr, "Unimplemented unary expression, operation symbol: %d\n", opSymbol);
 			assert(false); // Unimplement unary expression.
 		}
 	} else if (nodeSymbol == sym_assignment_expression) {
 		TSNode left = ts_node_child(node, 0);
-		char* varName = copyNodeString(data->arena, data->sourceCodeData, left);
-		TSNode opNode = ts_node_child(node, 1);
-		nodeSymbol = ts_node_symbol(opNode);
+		TSSymbol opSymbol = ts_node_symbol(ts_node_child(node, 1));
 		TSNode right = ts_node_child(node, 2);
-		Operand rightExpr = visitExpr(data, right);
-		if (nodeSymbol == anon_sym_EQ) {
+		char* varName = copyNodeString(data->arena, data->sourceCodeData, left);
+		if (opSymbol == anon_sym_EQ) {
 			Operand dest = {
 				.kind = Operand_Variable,
 				.varName = varName
 			};
+			Operand rightExpr = visitExpr(data, right, &dest);
 			Stmt* stmt = createSimpleAssign(data, dest, rightExpr);
 			addStmt(data, stmt);
+			assert(resultVar == NULL); // TODO: What should we do here? Theoretically this is possible: a = b = 3;
 			return stmt->assign.dest;
 		} else {
+			Operand rightExpr = visitExpr(data, right);
 			Operator op;
-			switch (nodeSymbol) {
+			switch (opSymbol) {
 				case anon_sym_PLUS_EQ:
 					op = Operator_Plus;
 					break;
@@ -688,7 +716,7 @@ Operand visitExpr(VisitData* data, TSNode node) {
 					op = Operator_Div;
 					break;
 				default:
-					fprintf(stderr, "Unimplemented assignment case, op: %d\n", nodeSymbol);
+					fprintf(stderr, "Unimplemented assignment case, op: %d\n", opSymbol);
 					assert(false);
 					break;
 			}
@@ -706,6 +734,7 @@ Operand visitExpr(VisitData* data, TSNode node) {
 				stmt->assign.operands[1] = rightExpr;
 			}
 			addStmt(data, stmt);
+			assert(resultVar == NULL);
 			return stmt->assign.dest;
 		}
 	} else if (nodeSymbol == sym_conditional_expression) {
@@ -723,15 +752,22 @@ Operand visitExpr(VisitData* data, TSNode node) {
 		LabelInfo elseLabel = createLabelInfo(data);
 		u32 endLabelNum = nextLabelNum(data);
 		visitCondition(data, condition, false, NULL, &elseLabel);
-		Operand resultVar = nextTemporaryVar(data);
-		Operand thenResult = visitExpr(data, thenExpr);
-		addStmt(data, createSimpleAssign(data, resultVar, thenResult));
-		addStmt(data, createJump(data, Stmt_Jump, endLabelNum));
-		addStmt(data, createLabel(data, elseLabel.labelNum));
-		Operand elseResult = visitExpr(data, elseExpr);
-		addStmt(data, createSimpleAssign(data, resultVar, elseResult));
-		addStmt(data, createLabel(data, endLabelNum));
-		return resultVar;
+		if (resultVar != NULL) {
+			visitExpr(data, thenExpr, resultVar);
+			addStmt(data, createJump(data, Stmt_Jump, endLabelNum));
+			addStmt(data, createLabel(data, elseLabel.labelNum));
+			visitExpr(data, elseExpr, resultVar);
+			addStmt(data, createLabel(data, endLabelNum));
+			return *resultVar;
+		} else {
+			Operand resultVar = nextTemporaryVar(data);
+			Operand thenResult = visitExpr(data, thenExpr, &resultVar);
+			addStmt(data, createJump(data, Stmt_Jump, endLabelNum));
+			addStmt(data, createLabel(data, elseLabel.labelNum));
+			Operand elseResult = visitExpr(data, elseExpr, &resultVar);
+			addStmt(data, createLabel(data, endLabelNum));
+			return resultVar;
+		}
 	}
 	fprintf(stderr, "Unimplemented expression case, symbol: %d\n", nodeSymbol);
 	assert(false);
@@ -784,16 +820,11 @@ void visitStmt(VisitData* data, TSNode node) {
 			TSNode identifier = ts_node_named_child(child2, 0);
 			char* name = copyNodeString(data->arena, data->sourceCodeData, identifier);
 			addDeclaredVar(data->arena, data->funcBody, name);
-			Operand init = visitExpr(data, ts_node_named_child(child2, 1));
-			Stmt* stmt = arenaPushStructZero(data->arena, Stmt);
-			stmt->kind = Stmt_Assignment;
-			stmt->assign.op = Operator_Assignment;
-			stmt->assign.dest = {
+			Operand dest = {
 				.kind = Operand_Variable,
 				.varName = name,
 			};
-			stmt->assign.operands[0] = init;
-			addStmt(data, stmt);
+			visitExpr(data, ts_node_named_child(child2, 1), &dest);
 		}
 	} else if (symbol == sym_if_statement) {
 		TSNode condNode = ts_node_child_by_field_id(node, field_condition);
