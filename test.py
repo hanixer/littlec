@@ -7,7 +7,7 @@ start_time = time.time()
 subprocess.run(["powershell", ".\\compile.ps1"])
 end_time = time.time()
 tests_duration = end_time - start_time
-print(f'Compilation time: {tests_duration:.2f} s')
+#print(f'Compilation time: {tests_duration:.2f} s')
 
 our_compiler_path = os.path.join(os.getcwd(), 'build', 'littlec.exe')
 
