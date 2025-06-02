@@ -11,7 +11,24 @@
 #include "parser_defs.h"
 #include "memory.h"
 
+// Move some of them to some common file common.h sometime.
 #define arrayCount(a) (sizeof(a)/sizeof((a)[0]))
+
+template <typename T>
+struct SingleList {
+	T* first;
+	T* last;
+};
+
+template <typename T>
+void push(SingleList<T>* list, T* node) {
+	if (list->first == NULL) {
+		list->first = list->last = node;
+	} else {
+		list->last->next = node;
+		list->last = node;
+	}
+}
 
 enum OperandKind {
 	Operand_Variable,
@@ -104,20 +121,14 @@ struct Param {
 	Param* next;
 };
 
-struct ParamList {
-	Param* first;
-	Param* last;
-};
-
 struct FuncSignature {
 	char* name;
-	ParamList params;
+	SingleList<Param> params;
 };
 
 struct FuncBody {
-	Stmt* first;
-	Stmt* last;
-	DeclaredVar* varFirst;
+	SingleList<Stmt> stmts;
+	SingleList<DeclaredVar> declearedVars;
 	u32 funcEndLabelNum;
 };
 
@@ -157,13 +168,7 @@ struct VisitData {
 };
 
 void inline addStmt(FuncBody* body, Stmt* stmt) {
-	if (body->first == NULL) {
-		body->first = stmt;
-		body->last = stmt;
-	} else {
-		body->last->next = stmt;
-		body->last = stmt;
-	}
+	push(&body->stmts, stmt);
 }
 
 void inline addStmt(VisitData* data, Stmt* stmt) {
@@ -197,8 +202,7 @@ void inline popLoopLabels(VisitData* data) {
 void addDeclaredVar(Arena* arena, FuncBody* body, char* name) {
 	DeclaredVar* var = arenaPushStruct(arena, DeclaredVar);
 	var->name = name;
-	var->next = body->varFirst;
-	body->varFirst = var;
+	push(&body->declearedVars, var);
 }
 
 u32 pointToFlatIndex(LineTable lineTable, TSPoint point) {
@@ -1038,8 +1042,7 @@ struct VarSlot {
 };
 
 struct VarSlots {
-	VarSlot* first;
-	VarSlot* last;
+	SingleList<VarSlot> vars;
 	u32 slotsCount;
 	u32 slotsSpace;
 };
@@ -1073,27 +1076,21 @@ void addSlot(Arena* arena, VarSlots* slots, Operand var) {
 	slot->var = var;
 	slot->index = slots->slotsCount;
 	slots->slotsCount++;
-	if (slots->first == NULL) {
-		slots->first = slot;
-	}
-	if (slots->last != NULL) {
-		slots->last->next = slot;
-	}
-	slots->last = slot;
+	push(&slots->vars, slot);
 }
 
 // For, we use a linked list for var -> index mapping.
 VarSlots assignVarsToSlots(Arena* arena, FuncBody* body) {
 	VarSlots result = {};
 	u32 index = 0;
-	for (DeclaredVar* var = body->varFirst; var != NULL; var = var->next) {
+	for (DeclaredVar* var = body->declearedVars.first; var != NULL; var = var->next) {
 		Operand operand = {
 			.kind = Operand_Variable,
 			.varName = var->name
 		};
 		addSlot(arena, &result, operand);
 	}
-	for (Stmt* stmt = body->first; stmt != NULL; stmt = stmt->next) {
+	for (Stmt* stmt = body->stmts.first; stmt != NULL; stmt = stmt->next) {
 		if (stmt->kind == Stmt_Assignment && isVarOperand(stmt->assign.dest)) {
 			if (stmt->assign.dest.kind == Operand_Variable) {
 				continue;
@@ -1116,7 +1113,7 @@ void printVar(Operand var) {
 }
 
 u32 getRspOffsetForVar(VarSlots varSlots, Operand var) {
-	for (VarSlot* slot = varSlots.first; slot != NULL; slot = slot->next) {
+	for (VarSlot* slot = varSlots.vars.first; slot != NULL; slot = slot->next) {
 		if (equal(slot->var, var)) {
 			u32 offset = varSlots.slotsSpace - (slot->index + 1) * 4;
 			assert(offset >= 0);
@@ -1127,7 +1124,7 @@ u32 getRspOffsetForVar(VarSlots varSlots, Operand var) {
 	printf("Failed to find a variable:\n");
 	printVar(var);
 	printf("List:\n");
-	for (VarSlot* slot = varSlots.first; slot != NULL; slot = slot->next) {
+	for (VarSlot* slot = varSlots.vars.first; slot != NULL; slot = slot->next) {
 		printVar(slot->var);
 	}
 	printf("==========================\n");
@@ -1234,7 +1231,7 @@ void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 	TemproraryMemory temp = beginTemporaryMemory(arena);
 	VarSlots varSlots = assignVarsToSlots(arena, funcBody);
 	fprintf(out, "\tsub\trsp, %d\n", varSlots.slotsSpace);
-	for (Stmt* stmt = funcBody->first; stmt != NULL; stmt = stmt->next) {
+	for (Stmt* stmt = funcBody->stmts.first; stmt != NULL; stmt = stmt->next) {
 		if (stmt->kind == Stmt_Assignment) {
 			if (stmt->assign.op == Operator_Assignment) {
 				if (isVar(stmt->assign.dest) && isVar(stmt->assign.operands[0])) {
@@ -1364,43 +1361,8 @@ char* readEntireFile(Arena* arena, const char* filePath) {
 	return result;
 }
 
-template <typename T>
-struct SingleList {
-	T* first;
-	T* last;
-};
-
-template <typename T>
-void append(SingleList<T>* list, T* node) {
-	if (list->first == NULL) {
-		list->first = list->last = node;
-	} else {
-		list->last->next = node;
-		list->last = node;
-	}
-}
-
 int main(int argc, char** argv) {
 	Arena arena = createArena(1 * 1024 * 1024);
-
-	///////////////////////////////////////////
-	// TODO: remove when not needed
-	ParamList params = {};
-	Param param1 = {
-		"a"
-	};
-	Param param2 = {
-		"b"
-	};
-	//sllQueuePush(params.first, params.last, &param1);
-	//sllQueuePush(params.first, params.last, &param2);
-	sllQueuePush(&params, &param1);
-	sllQueuePush(&params, &param2);
-
-	SingleList<Param> paramss = {};
-	append(&paramss, &param1);
-	append(&paramss, &param2);
-	//////////////////////////////////////////////////
 
 	// Parse command line arguments.
 	if (argc < 4) {
