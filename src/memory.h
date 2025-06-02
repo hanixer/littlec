@@ -40,6 +40,17 @@ Arena createArena(u64 size) {
 #define arenaPushArray(arena, T, count) (T*)arenaPushZero_(arena, sizeof(T) * (count), 8)
 #define arenaPushStruct(arena, T) (T*)arenaPushZero_(arena, sizeof(T), 8)
 
+#define sllQueueAdd(arena, queue, next, first, last, elem) if ((queue)->first == NULL) (queue)->first = (elem);\
+	else (queue)->last->next = (elem); (queue)->last = (elem)
+
+//#define sllQueuePush(first, last, elem) ((first == NULL) ?\
+	//first = last = elem, (elem)->next = NULL : \
+	//(last)->next = (elem), (last) = (elem), (elem)->next = NULL)
+
+#define sllQueuePush(sll, elem) (((sll)->first == NULL) ?\
+	(sll)->first = (sll)->last = elem, (elem)->next = NULL : \
+	(sll)->last->next = (elem), (sll)->last = (elem), (elem)->next = NULL)
+
 TemproraryMemory beginTemporaryMemory(Arena* arena) {
 	TemproraryMemory result = {
 		arena,

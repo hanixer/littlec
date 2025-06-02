@@ -1,0 +1,9 @@
+int func1(int a) {
+	return a;
+}
+
+int main() {
+	int a = func1(123);
+	return a;
+}
+

@@ -5,7 +5,7 @@ Next constructs:
 * VVV Continue
 * VVV Do while loop
 * VVV For loop
-* Ternary operator
+* VVV Ternary operator
 * Function declaration and call
 * Arrays
 * Structs

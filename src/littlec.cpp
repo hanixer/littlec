@@ -99,11 +99,31 @@ struct DeclaredVar {
 	DeclaredVar* next;
 };
 
+struct Param {
+	const char* name;
+	Param* next;
+};
+
+struct ParamList {
+	Param* first;
+	Param* last;
+};
+
+struct FuncSignature {
+	char* name;
+	ParamList params;
+};
+
 struct FuncBody {
 	Stmt* first;
 	Stmt* last;
 	DeclaredVar* varFirst;
 	u32 funcEndLabelNum;
+};
+
+struct FuncDef {
+	FuncSignature signature;
+	FuncBody body;
 };
 
 struct LineTable {
@@ -1344,8 +1364,43 @@ char* readEntireFile(Arena* arena, const char* filePath) {
 	return result;
 }
 
+template <typename T>
+struct SingleList {
+	T* first;
+	T* last;
+};
+
+template <typename T>
+void append(SingleList<T>* list, T* node) {
+	if (list->first == NULL) {
+		list->first = list->last = node;
+	} else {
+		list->last->next = node;
+		list->last = node;
+	}
+}
+
 int main(int argc, char** argv) {
 	Arena arena = createArena(1 * 1024 * 1024);
+
+	///////////////////////////////////////////
+	// TODO: remove when not needed
+	ParamList params = {};
+	Param param1 = {
+		"a"
+	};
+	Param param2 = {
+		"b"
+	};
+	//sllQueuePush(params.first, params.last, &param1);
+	//sllQueuePush(params.first, params.last, &param2);
+	sllQueuePush(&params, &param1);
+	sllQueuePush(&params, &param2);
+
+	SingleList<Param> paramss = {};
+	append(&paramss, &param1);
+	append(&paramss, &param2);
+	//////////////////////////////////////////////////
 
 	// Parse command line arguments.
 	if (argc < 4) {
