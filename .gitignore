@@ -2,4 +2,6 @@
 build/
 test/*.s
 test/*.exe
+test/*.pdb
+test/*.rdi
 

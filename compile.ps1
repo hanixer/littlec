@@ -19,7 +19,8 @@ if ($clean) {
     Remove-Item -Force $treeSitterLib
 }
 
-$commonCompilerArgs = @("-O2", "-g")
+$commonCompilerArgs = @("-g")
+#$commonCompilerArgs = @("-Og", "-g")
 
 # Check if tree-sitter static library exists
 if (!(Test-Path $treeSitterLib)) {

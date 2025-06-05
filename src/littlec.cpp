@@ -28,6 +28,7 @@ void push(SingleList<T>* list, T* node) {
 		list->last->next = node;
 		list->last = node;
 	}
+	node->next = NULL;
 }
 
 enum OperandKind {
@@ -67,6 +68,7 @@ enum StmtKind {
 	Stmt_JumpGreaterEq,
 	Stmt_MoveZeroExtend,
 	Stmt_Label,
+	Stmt_Call,
 };
 
 enum Operator {
@@ -85,6 +87,11 @@ enum Operator {
 	Operator_GreaterEqual,
 	Operator_Less,
 	Operator_LessEqual,
+};
+
+struct CallArg {
+	Operand arg;
+	CallArg* next;
 };
 
 struct Stmt {
@@ -107,6 +114,11 @@ struct Stmt {
 		struct {
 			u32 labelNum;
 		} label;
+		struct {
+			Operand dest;
+			char* funcName;
+			SingleList<CallArg> args;
+		} call;
 	};
 	Stmt* next;
 };
@@ -117,7 +129,7 @@ struct DeclaredVar {
 };
 
 struct Param {
-	const char* name;
+	char* name;
 	Param* next;
 };
 
@@ -128,13 +140,14 @@ struct FuncSignature {
 
 struct FuncBody {
 	SingleList<Stmt> stmts;
-	SingleList<DeclaredVar> declearedVars;
 	u32 funcEndLabelNum;
 };
 
 struct FuncDef {
 	FuncSignature signature;
 	FuncBody body;
+	SingleList<DeclaredVar> declearedVars;
+	FuncDef* next;
 };
 
 struct LineTable {
@@ -160,7 +173,8 @@ struct LabelStack {
 
 struct VisitData {
 	Arena* arena;
-	FuncBody* funcBody;
+	FuncDef* currFunc;
+	SingleList<FuncDef> funcDefs;
 	SourceCodeData sourceCodeData;
 	u32 tempCount;
 	u32 labelCount;
@@ -172,7 +186,7 @@ void inline addStmt(FuncBody* body, Stmt* stmt) {
 }
 
 void inline addStmt(VisitData* data, Stmt* stmt) {
-	addStmt(data->funcBody, stmt);
+	addStmt(&data->currFunc->body, stmt);
 }
 
 void inline pushLoopLabels(VisitData* data, u32 beginLabelNum, u32 endLabelNum) {
@@ -199,10 +213,10 @@ void inline popLoopLabels(VisitData* data) {
 	data->loopLabels.free = node;
 }
 
-void addDeclaredVar(Arena* arena, FuncBody* body, char* name) {
-	DeclaredVar* var = arenaPushStruct(arena, DeclaredVar);
+void addDeclaredVar(VisitData* data, char* name) {
+	DeclaredVar* var = arenaPushStruct(data->arena, DeclaredVar);
 	var->name = name;
-	push(&body->declearedVars, var);
+	push(&data->currFunc->declearedVars, var);
 }
 
 u32 pointToFlatIndex(LineTable lineTable, TSPoint point) {
@@ -228,7 +242,7 @@ bool nodeContentEqualsString(SourceCodeData data, TSNode node, const char* strin
 }
 
 bool isMain(SourceCodeData data, TSNode node) {
-	if (strcmp(ts_node_type(node), "function_definition") == 0) { 
+	if (ts_node_symbol(node) == sym_function_definition) {
 		TSNode declarator1 = ts_node_child_by_field_id(node, field_declarator);
 		if (!ts_node_is_null(declarator1)) {
 			TSNode declarator2 = ts_node_child_by_field_id(declarator1, field_declarator);
@@ -255,7 +269,7 @@ char* copyNodeString(Arena* arena, SourceCodeData sourceData, TSNode node) {
 	u32 end = pointToFlatIndex(sourceData.lineTable, ts_node_end_point(node));
 	u32 length = end - start;
 	char* result = arenaPushArray(arena, char, length + 1);
-	copyString(sourceData.source + start, result, end - start);
+	copyString(sourceData.source + start, result, length);
 	return result;
 }
 
@@ -792,6 +806,21 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 			addStmt(data, createLabel(data, endLabelNum));
 			return resultVar;
 		}
+	} else if (nodeSymbol == sym_call_expression) {
+		TSNode funcNode = ts_node_child_by_field_id(node, field_function);
+		TSNode argsNode = ts_node_child_by_field_id(node, field_arguments);
+		Stmt* stmt = arenaPushStruct(data->arena, Stmt);
+		stmt->kind = Stmt_Call;
+		stmt->call.dest = (resultVar != NULL) ? *resultVar : nextTemporaryVar(data);
+		stmt->call.funcName = copyNodeString(data->arena, data->sourceCodeData, funcNode);
+		for (int i = 0; i < ts_node_named_child_count(argsNode); i++) {
+			TSNode argNode = ts_node_named_child(argsNode, i);
+			CallArg* arg = arenaPushStruct(data->arena, CallArg);
+			arg->arg = visitExpr(data, argNode);
+			push(&stmt->call.args, arg);
+		}
+		addStmt(data, stmt);
+		return stmt->call.dest;
 	}
 	fprintf(stderr, "Unimplemented expression case, symbol: %d\n", nodeSymbol);
 	assert(false);
@@ -839,11 +868,11 @@ void visitStmt(VisitData* data, TSNode node) {
 		TSSymbol childSymbol = ts_node_symbol(child2);
 		if (childSymbol == sym_identifier) {
 			char* name = copyNodeString(data->arena, data->sourceCodeData, child2);
-			addDeclaredVar(data->arena, data->funcBody, name);
+			addDeclaredVar(data, name);
 		} else if (childSymbol == sym_init_declarator) {
 			TSNode identifier = ts_node_named_child(child2, 0);
 			char* name = copyNodeString(data->arena, data->sourceCodeData, identifier);
-			addDeclaredVar(data->arena, data->funcBody, name);
+			addDeclaredVar(data, name);
 			Operand dest = {
 				.kind = Operand_Variable,
 				.varName = name,
@@ -971,14 +1000,40 @@ void visitBody(VisitData* data, TSNode node) {
 	}
 }
 
+void visitFunc(VisitData* data, TSNode node) {
+	FuncDef* funcDef = arenaPushStruct(data->arena, FuncDef);
+	TSNode declarator = ts_node_child_by_field_id(node, field_declarator);
+	TSNode nameNode = ts_node_child_by_field_id(declarator, field_declarator);
+	TSNode parameters = ts_node_child_by_field_id(declarator, field_parameters);
+	TSNode bodyNode = ts_node_child_by_field_id(node, field_body);
+
+	if (ts_node_is_null(bodyNode)) {
+		// TODO: Add support for function declarations.
+		return;
+	}
+
+	char* name = copyNodeString(data->arena, data->sourceCodeData, nameNode);
+	funcDef->signature.name = name;
+
+	for (int i = 0; i < ts_node_named_child_count(parameters); i++) {
+		TSNode paramNode = ts_node_named_child(parameters, i);
+		TSNode paramNameNode = ts_node_child_by_field_id(paramNode, field_declarator);
+		Param* param = arenaPushStruct(data->arena, Param);
+		param->name = copyNodeString(data->arena, data->sourceCodeData, paramNameNode);
+		push(&funcDef->signature.params, param);
+	}
+
+	funcDef->body.funcEndLabelNum = nextLabelNum(data);
+	data->currFunc = funcDef;
+	visitBody(data, bodyNode);
+	push(&data->funcDefs, funcDef);
+}
+
 void visitRoot(VisitData* data, TSNode node) {
 	for (int i = 0; i < ts_node_named_child_count(node); i++) {
 		TSNode child = ts_node_named_child(node, i);
-		if (isMain(data->sourceCodeData, child)) {
-			TSNode body = ts_node_child_by_field_id(child, field_body);
-			if (!ts_node_is_null(body)) {
-				visitBody(data, body);
-			}
+		if (ts_node_symbol(child) == sym_function_definition) {
+			visitFunc(data, child);
 		}
 	}
 }
@@ -1039,6 +1094,7 @@ struct VarSlot {
 	VarSlot* next;
 	Operand var;
 	u32 index;
+	bool isParam;
 };
 
 struct VarSlots {
@@ -1071,31 +1127,39 @@ bool equal(Operand operand1, Operand operand2) {
 	return false;
 }
 
-void addSlot(Arena* arena, VarSlots* slots, Operand var) {
+void addSlot(Arena* arena, VarSlots* slots, Operand var, bool isParam) {
 	VarSlot* slot = arenaPushStruct(arena, VarSlot);
 	slot->var = var;
 	slot->index = slots->slotsCount;
+	slot->isParam = isParam;
 	slots->slotsCount++;
 	push(&slots->vars, slot);
 }
 
 // For, we use a linked list for var -> index mapping.
-VarSlots assignVarsToSlots(Arena* arena, FuncBody* body) {
+VarSlots assignVarsToSlots(Arena* arena, FuncDef* func) {
 	VarSlots result = {};
 	u32 index = 0;
-	for (DeclaredVar* var = body->declearedVars.first; var != NULL; var = var->next) {
+	for (Param* param = func->signature.params.first; param != NULL; param = param->next) {
+		Operand operand = {
+			.kind = Operand_Variable,
+			.varName = param->name,
+		};
+		addSlot(arena, &result, operand, true);
+	}
+	for (DeclaredVar* var = func->declearedVars.first; var != NULL; var = var->next) {
 		Operand operand = {
 			.kind = Operand_Variable,
 			.varName = var->name
 		};
-		addSlot(arena, &result, operand);
+		addSlot(arena, &result, operand, false);
 	}
-	for (Stmt* stmt = body->stmts.first; stmt != NULL; stmt = stmt->next) {
+	for (Stmt* stmt = func->body.stmts.first; stmt != NULL; stmt = stmt->next) {
 		if (stmt->kind == Stmt_Assignment && isVarOperand(stmt->assign.dest)) {
 			if (stmt->assign.dest.kind == Operand_Variable) {
 				continue;
 			}
-			addSlot(arena, &result, stmt->assign.dest);
+			addSlot(arena, &result, stmt->assign.dest, false);
 		}
 	}
 	result.slotsSpace = align(result.slotsCount * 4, 8);
@@ -1227,11 +1291,19 @@ bool isVar(Operand operand) {
 	return operand.kind == Operand_Variable || operand.kind == Operand_TemporaryVar;
 }
 
-void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
+void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 	TemproraryMemory temp = beginTemporaryMemory(arena);
-	VarSlots varSlots = assignVarsToSlots(arena, funcBody);
+	VarSlots varSlots = assignVarsToSlots(arena, func);
 	fprintf(out, "\tsub\trsp, %d\n", varSlots.slotsSpace);
-	for (Stmt* stmt = funcBody->stmts.first; stmt != NULL; stmt = stmt->next) {
+	// Move parameters to slots.
+	for (VarSlot* slot = varSlots.vars.first; slot != NULL; slot = slot->next) {
+		if (!slot->isParam) {
+			// All params should go in the beginning.
+			break;
+		}
+		// TODO: we need a mapping from param name to location!
+	}
+	for (Stmt* stmt = func->body.stmts.first; stmt != NULL; stmt = stmt->next) {
 		if (stmt->kind == Stmt_Assignment) {
 			if (stmt->assign.op == Operator_Assignment) {
 				if (isVar(stmt->assign.dest) && isVar(stmt->assign.operands[0])) {
@@ -1305,7 +1377,7 @@ void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 
 			// This will add a jump even if the label follows immediately.
 			// It does not matter for now. We can later make a pass to remove it.
-			fprintf(out, "\tjmp\t.L%d\n", funcBody->funcEndLabelNum);
+			fprintf(out, "\tjmp\t.L%d\n", func->body.funcEndLabelNum);
 		} else if (stmt->kind == Stmt_MoveZeroExtend) {
 			writeInstruction2Operands(out, varSlots, "movzx", stmt->assign.dest, stmt->assign.operands[0]);
 		} else if (stmt->kind == Stmt_Compare) {
@@ -1321,6 +1393,10 @@ void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 			}
 		} else if (stmt->kind == Stmt_Label) {
 			fprintf(out, ".L%d:\n", stmt->label.labelNum);
+		} else if (stmt->kind == Stmt_Call) {
+			// TODO: Pass arguments. For now, just call the function.
+			fprintf(out, "\tcall\t%s\n", stmt->call.funcName);
+			writeInstruction2Operands(out, varSlots, "mov", stmt->call.dest, Reg_Eax);
 		} else {
 			const char* jumpInst = getJumpInstIfPossible(stmt->kind);
 			if (jumpInst != NULL) {
@@ -1330,10 +1406,17 @@ void writeFuncBody(Arena* arena, FILE* out, FuncBody* funcBody) {
 			}
 		}
 	}
-	fprintf(out, ".L%d:\n", funcBody->funcEndLabelNum);
+	fprintf(out, ".L%d:\n", func->body.funcEndLabelNum);
 	fprintf(out, "\tadd\trsp, %d\n", varSlots.slotsSpace);
 
 	endTemporaryMemory(temp);
+}
+
+void writeFuncDef(Arena* arena, FILE* out, FuncDef* func) {
+	fprintf(out, "\t.globl\t%s\n", func->signature.name);
+	fprintf(out, "%s:\n", func->signature.name);
+	writeFuncBody(arena, out, func);
+	fprintf(out, "\tret\n\n");
 }
 
 void printUsage(char** argv) {
@@ -1423,28 +1506,26 @@ int main(int argc, char** argv) {
 	sourceCodeData.lineTable = lineTable;
 	VisitData visitData = {
 		.arena = &arena,
-		.funcBody = arenaPushStruct(&arena, FuncBody),
+		//.currFuncBody = arenaPushStruct(&arena, FuncBody),
 		.sourceCodeData = sourceCodeData,
 	};
-	visitData.funcBody->funcEndLabelNum = nextLabelNum(&visitData);
 
 	visitRoot(&visitData, ts_tree_root_node(tree));
 
 	ts_tree_delete(tree);
 	ts_parser_delete(parser);
 
-
 	FILE* out = fopen(asmFile, "w");
 	fprintf(out, "\t.text\n");
 	fprintf(out, "\t.intel_syntax noprefix\n");
 	fprintf(out, "\t.file\t\"test1.c\"\n");
-	fprintf(out, "\t.globl\tmain\n");
-	fprintf(out, "main:\n");
 
-	writeFuncBody(&arena, out, visitData.funcBody);
+	for (FuncDef* func = visitData.funcDefs.first; func != NULL; func = func->next) {
+		writeFuncDef(&arena, out, func);
+	}
+	//writeFuncBody(&arena, out, visitData.currFuncBody);
 
 	fprintf(out, "\tret\n");
-	fprintf(out, "\n");
 	fclose(out);
 
 	findAndExecuteClang(&arena, asmFile, outputFile);
