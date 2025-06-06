@@ -41,6 +41,14 @@ enum OperandKind {
 enum Reg {
 	Reg_Eax,
 	Reg_Al,
+	Reg_Rcx,
+	Reg_Ecx,
+	Reg_Rdx,
+	Reg_Edx,
+	Reg_R8,
+	Reg_R8d,
+	Reg_R9,
+	Reg_R9d,
 };
 
 struct Operand {
@@ -1160,6 +1168,11 @@ VarSlots assignVarsToSlots(Arena* arena, FuncDef* func) {
 				continue;
 			}
 			addSlot(arena, &result, stmt->assign.dest, false);
+		} else if (stmt->kind == Stmt_Call && isVarOperand(stmt->call.dest)) {
+			if (stmt->call.dest.kind == Operand_Variable) {
+				continue;
+			}
+			addSlot(arena, &result, stmt->call.dest, false);
 		}
 	}
 	result.slotsSpace = align(result.slotsCount * 4, 8);
@@ -1202,6 +1215,20 @@ const char* getRegString(Reg reg) {
 			return "eax";
 		case Reg_Al:
 			return "al";
+		case Reg_Rcx:
+			return "rcx";
+		case Reg_Ecx:
+			return "ecx";
+		case Reg_Rdx:
+			return "rdx";
+		case Reg_Edx:
+			return "edx";
+		case Reg_R8:
+			return "r8";
+		case Reg_R8d:
+			return "r8d";
+		case Reg_R9d:
+			return "r9d";
 		default:
 			assert(false);
 			return "wrongReg";
@@ -1291,17 +1318,39 @@ bool isVar(Operand operand) {
 	return operand.kind == Operand_Variable || operand.kind == Operand_TemporaryVar;
 }
 
+void moveParamToSlot(FILE* out, VarSlots varSlots, Param* param, Reg reg) {
+	Operand operand = {
+		.kind = Operand_Variable,
+		.varName = param->name,
+	};
+	writeInstruction2Operands(out, varSlots, "mov", operand, reg);
+}
+
 void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 	TemproraryMemory temp = beginTemporaryMemory(arena);
 	VarSlots varSlots = assignVarsToSlots(arena, func);
 	fprintf(out, "\tsub\trsp, %d\n", varSlots.slotsSpace);
 	// Move parameters to slots.
-	for (VarSlot* slot = varSlots.vars.first; slot != NULL; slot = slot->next) {
-		if (!slot->isParam) {
-			// All params should go in the beginning.
-			break;
+	// TODO: Save parameters to slots.
+	//		5th+ 	4th 	3rd 	2nd 	1st
+	//		stack 	R9		R8		RDX 	RCX
+	Param* param = func->signature.params.first;
+	if (param != NULL) {
+		moveParamToSlot(out, varSlots, param, Reg_Ecx);
+		param = param->next;
+		if (param != NULL) {
+			moveParamToSlot(out, varSlots, param, Reg_Edx);
+			param = param->next;
+			if (param != NULL) {
+				moveParamToSlot(out, varSlots, param, Reg_R8d);
+				param = param->next;
+				if (param != NULL) {
+					moveParamToSlot(out, varSlots, param, Reg_R9d);
+					param = param->next;
+					assert(param == NULL);
+				}
+			}
 		}
-		// TODO: we need a mapping from param name to location!
 	}
 	for (Stmt* stmt = func->body.stmts.first; stmt != NULL; stmt = stmt->next) {
 		if (stmt->kind == Stmt_Assignment) {
@@ -1395,6 +1444,25 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 			fprintf(out, ".L%d:\n", stmt->label.labelNum);
 		} else if (stmt->kind == Stmt_Call) {
 			// TODO: Pass arguments. For now, just call the function.
+			//		5th+ 	4th 	3rd 	2nd 	1st
+			//		stack 	R9		R8		RDX 	RCX
+			SingleList<CallArg> args = stmt->call.args;
+			CallArg* arg = stmt->call.args.first;
+			if (arg != NULL) {
+				writeInstruction2Operands(out, varSlots, "mov", Reg_Ecx, arg->arg);
+				arg = arg->next;
+				if (arg != NULL) {
+					writeInstruction2Operands(out, varSlots, "mov", Reg_Edx, arg->arg);
+					arg = arg->next;
+					if (arg != NULL) {
+						writeInstruction2Operands(out, varSlots, "mov", Reg_R8d, arg->arg);
+						arg = arg->next;
+						if (arg != NULL) {
+							writeInstruction2Operands(out, varSlots, "mov", Reg_R9d, arg->arg);
+						}
+					}
+				}
+			}
 			fprintf(out, "\tcall\t%s\n", stmt->call.funcName);
 			writeInstruction2Operands(out, varSlots, "mov", stmt->call.dest, Reg_Eax);
 		} else {
@@ -1415,6 +1483,8 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 void writeFuncDef(Arena* arena, FILE* out, FuncDef* func) {
 	fprintf(out, "\t.globl\t%s\n", func->signature.name);
 	fprintf(out, "%s:\n", func->signature.name);
+	//fprintf(out, "\tint\t0x29\n"); // WOW!!!!
+	//fprintf(out, "\tint\t0x29\n"); // WOW!!!!
 	writeFuncBody(arena, out, func);
 	fprintf(out, "\tret\n\n");
 }

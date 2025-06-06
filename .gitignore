@@ -4,4 +4,5 @@ test/*.s
 test/*.exe
 test/*.pdb
 test/*.rdi
+test/*.ilk
 
