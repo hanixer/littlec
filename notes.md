@@ -12,6 +12,23 @@ Next constructs:
 * Call external functions
 * Local variables with the same name in different scopes.
 
+Change function frame structure
+In the prolog, it should be
+sub rsp, howmuch
+....
+add rsp, howmuch
+ret
+
+at least 4 slots for parameters, stack parameters, local vars.
+
+clang saves registry parameters into locations, that are closer to rsp, not "home" slots.
+
+We need to find a function with the biggest number of arguments. This will allow as to determine
+frame size.
+
+They pack 32-bit values compactly.
+They do align stack size.
+
 
 Temp vars for increment
 We want to not produce unneded temp vars for increments in loops.

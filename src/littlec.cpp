@@ -126,6 +126,7 @@ struct Stmt {
 			Operand dest;
 			char* funcName;
 			SingleList<CallArg> args;
+			u32 argCount;
 		} call;
 	};
 	Stmt* next;
@@ -144,6 +145,7 @@ struct Param {
 struct FuncSignature {
 	char* name;
 	SingleList<Param> params;
+	u32 paramCount;
 };
 
 struct FuncBody {
@@ -826,6 +828,7 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 			CallArg* arg = arenaPushStruct(data->arena, CallArg);
 			arg->arg = visitExpr(data, argNode);
 			push(&stmt->call.args, arg);
+			stmt->call.argCount++;
 		}
 		addStmt(data, stmt);
 		return stmt->call.dest;
@@ -1098,17 +1101,25 @@ void findAndExecuteClang(Arena* arena, char* asmFile, char* outputFile) {
 	endTemporaryMemory(temporary);
 }
 
+enum VarSlotKind {
+	VarSlot_RegParam,
+	VarSlot_StackParam,
+	VarSlot_Local,
+};
+
 struct VarSlot {
 	VarSlot* next;
 	Operand var;
 	u32 index;
-	bool isParam;
+	VarSlotKind kind;
 };
 
 struct VarSlots {
 	SingleList<VarSlot> vars;
 	u32 slotsCount;
+	u32 stackParamCount;
 	u32 slotsSpace;
+	u32 bytesInFrame;
 };
 
 u32 align(u32 value, u32 alignment) {
@@ -1135,12 +1146,17 @@ bool equal(Operand operand1, Operand operand2) {
 	return false;
 }
 
-void addSlot(Arena* arena, VarSlots* slots, Operand var, bool isParam) {
+void addSlot(Arena* arena, VarSlots* slots, Operand var, VarSlotKind kind) {
 	VarSlot* slot = arenaPushStruct(arena, VarSlot);
+	slot->kind = kind;
 	slot->var = var;
-	slot->index = slots->slotsCount;
-	slot->isParam = isParam;
-	slots->slotsCount++;
+	if (kind == VarSlot_StackParam) {
+		slot->index = slots->stackParamCount;
+		slots->stackParamCount++;
+	} else {
+		slot->index = slots->slotsCount;
+		slots->slotsCount++;
+	}
 	push(&slots->vars, slot);
 }
 
@@ -1148,31 +1164,37 @@ void addSlot(Arena* arena, VarSlots* slots, Operand var, bool isParam) {
 VarSlots assignVarsToSlots(Arena* arena, FuncDef* func) {
 	VarSlots result = {};
 	u32 index = 0;
-	for (Param* param = func->signature.params.first; param != NULL; param = param->next) {
+	u32 paramsCount = 0;
+	// We add only the first parameters to the stack, others should be already there.
+	for (Param* param = func->signature.params.first; 
+		 param != NULL; 
+		 param = param->next) {
 		Operand operand = {
 			.kind = Operand_Variable,
 			.varName = param->name,
 		};
-		addSlot(arena, &result, operand, true);
+		VarSlotKind kind = (paramsCount < 4) ? VarSlot_RegParam : VarSlot_StackParam;
+		addSlot(arena, &result, operand, kind);
+		paramsCount++;
 	}
 	for (DeclaredVar* var = func->declearedVars.first; var != NULL; var = var->next) {
 		Operand operand = {
 			.kind = Operand_Variable,
 			.varName = var->name
 		};
-		addSlot(arena, &result, operand, false);
+		addSlot(arena, &result, operand, VarSlot_Local);
 	}
 	for (Stmt* stmt = func->body.stmts.first; stmt != NULL; stmt = stmt->next) {
 		if (stmt->kind == Stmt_Assignment && isVarOperand(stmt->assign.dest)) {
 			if (stmt->assign.dest.kind == Operand_Variable) {
 				continue;
 			}
-			addSlot(arena, &result, stmt->assign.dest, false);
+			addSlot(arena, &result, stmt->assign.dest, VarSlot_Local);
 		} else if (stmt->kind == Stmt_Call && isVarOperand(stmt->call.dest)) {
 			if (stmt->call.dest.kind == Operand_Variable) {
 				continue;
 			}
-			addSlot(arena, &result, stmt->call.dest, false);
+			addSlot(arena, &result, stmt->call.dest, VarSlot_Local);
 		}
 	}
 	result.slotsSpace = align(result.slotsCount * 4, 8);
@@ -1192,7 +1214,14 @@ void printVar(Operand var) {
 u32 getRspOffsetForVar(VarSlots varSlots, Operand var) {
 	for (VarSlot* slot = varSlots.vars.first; slot != NULL; slot = slot->next) {
 		if (equal(slot->var, var)) {
-			u32 offset = varSlots.slotsSpace - (slot->index + 1) * 4;
+			u32 offset;
+			if (slot->kind == VarSlot_StackParam) {
+				// byteInFrame gives the offset to the return address.
+				// 5 = (1 for return address) + (4 for register parameter slots)
+				offset = varSlots.bytesInFrame + (slot->index + 5) * 8;
+			} else {
+				offset = varSlots.bytesInFrame - (slot->index + 1) * 4;
+			}
 			assert(offset >= 0);
 			return offset;
 		}
@@ -1328,10 +1357,30 @@ void moveParamToSlot(FILE* out, VarSlots varSlots, Param* param, Reg reg) {
 
 void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 	TemproraryMemory temp = beginTemporaryMemory(arena);
+	bool funcCalled = false;
+	u32 maxArgs = 0;
+	for (Stmt* stmt = func->body.stmts.first; stmt != NULL; stmt = stmt->next) {
+		if (stmt->kind == Stmt_Call) {
+			funcCalled = true;
+			if (maxArgs < stmt->call.argCount) {
+				maxArgs = stmt->call.argCount;
+			}
+		}
+	}
+
 	VarSlots varSlots = assignVarsToSlots(arena, func);
-	fprintf(out, "\tsub\trsp, %d\n", varSlots.slotsSpace);
+	if (funcCalled) {
+		varSlots.bytesInFrame = 4 * 8; // Register parameters for callee.
+	} else {
+		varSlots.bytesInFrame = 0;
+	}
+	if (maxArgs > 4) {
+		varSlots.bytesInFrame += (maxArgs - 4) * 8;
+	}
+	varSlots.bytesInFrame += align(varSlots.slotsCount * 4, 8);
+	
+	fprintf(out, "\tsub\trsp, %d\n", varSlots.bytesInFrame);
 	// Move parameters to slots.
-	// TODO: Save parameters to slots.
 	//		5th+ 	4th 	3rd 	2nd 	1st
 	//		stack 	R9		R8		RDX 	RCX
 	Param* param = func->signature.params.first;
@@ -1347,7 +1396,6 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 				if (param != NULL) {
 					moveParamToSlot(out, varSlots, param, Reg_R9d);
 					param = param->next;
-					assert(param == NULL);
 				}
 			}
 		}
@@ -1443,7 +1491,6 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 		} else if (stmt->kind == Stmt_Label) {
 			fprintf(out, ".L%d:\n", stmt->label.labelNum);
 		} else if (stmt->kind == Stmt_Call) {
-			// TODO: Pass arguments. For now, just call the function.
 			//		5th+ 	4th 	3rd 	2nd 	1st
 			//		stack 	R9		R8		RDX 	RCX
 			SingleList<CallArg> args = stmt->call.args;
@@ -1459,6 +1506,21 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 						arg = arg->next;
 						if (arg != NULL) {
 							writeInstruction2Operands(out, varSlots, "mov", Reg_R9d, arg->arg);
+							arg = arg->next;
+							u32 slotIndex = 4;
+							for (; arg != NULL; arg = arg->next) {
+								if (arg->arg.kind == Operand_TemporaryVar || arg->arg.kind == Operand_Variable) {
+									for (int i = 0; i < 1; i++) {
+										fprintf(out, "\tmov\teax, ");
+										writeOperand(out, arg->arg, varSlots, true);
+										fprintf(out, "\tmov\tdword ptr [rsp + %d], eax\n", slotIndex * 8);
+									}
+								} else {
+									fprintf(out, "\tmov\tdword ptr [rsp + %d], ", slotIndex * 8);
+									writeOperand(out, arg->arg, varSlots, true);
+								}
+								slotIndex++;
+							}
 						}
 					}
 				}
@@ -1475,7 +1537,7 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 		}
 	}
 	fprintf(out, ".L%d:\n", func->body.funcEndLabelNum);
-	fprintf(out, "\tadd\trsp, %d\n", varSlots.slotsSpace);
+	fprintf(out, "\tadd\trsp, %d\n", varSlots.bytesInFrame);
 
 	endTemporaryMemory(temp);
 }
@@ -1595,7 +1657,6 @@ int main(int argc, char** argv) {
 	}
 	//writeFuncBody(&arena, out, visitData.currFuncBody);
 
-	fprintf(out, "\tret\n");
 	fclose(out);
 
 	findAndExecuteClang(&arena, asmFile, outputFile);
