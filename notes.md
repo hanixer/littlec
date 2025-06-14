@@ -6,11 +6,19 @@ Next constructs:
 * VVV Do while loop
 * VVV For loop
 * VVV Ternary operator
-* Function declaration and call
+* VVV Function declaration and call
+* Pointers
 * Arrays
 * Structs
 * Call external functions
 * Local variables with the same name in different scopes.
+
+
+What next?
+Pointers, arrays, other types (char), structs?
+Let's start from pointers...
+
+
 
 Change function frame structure
 In the prolog, it should be
