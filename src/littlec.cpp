@@ -56,7 +56,6 @@ struct Operand {
 	union {
 		char* varName;
 		int intValue;
-		u32 tempNum;
 		Reg reg;
 	};
 };
@@ -284,10 +283,33 @@ char* copyNodeString(Arena* arena, SourceCodeData sourceData, TSNode node) {
 }
 
 Operand nextTemporaryVar(VisitData* data) {
-	data->tempCount++;
+	u32 number = data->tempCount++;
+	char buf[16]; // The maximum u32 has 10 digits.
+	u32 digitsCount = 0;
+	char* p = buf;
+	for (u32 i = number; i != 0; i /= 10) {
+		assert(digitsCount < 16);
+		u32 digit = i % 10;
+		char character = '0' + (char)digit;
+		digitsCount++;
+		*p = character;
+		p++;
+	}
+	char* varName = arenaPushArray(data->arena, char, digitsCount + 3);
+
+	// Reverse the digits and copy to the result string.
+	char* src = buf;
+	char* dst = varName + digitsCount + 2 - 1;
+	for (u32 i = 0; i < digitsCount; i++) {
+		*dst = *src;
+		src++;
+		dst--;
+	}
+	varName[0] = '$';
+	varName[1] = 't';
 	return {
 		.kind = Operand_TemporaryVar,
-		.tempNum = data->tempCount,
+		.varName = varName,
 	};
 }
 
@@ -1135,9 +1157,8 @@ bool isVarOperand(Operand operand) {
 
 bool equal(Operand operand1, Operand operand2) {
 	if (operand1.kind == operand2.kind) {
-		if (operand1.kind == Operand_TemporaryVar && operand1.tempNum == operand2.tempNum) {
-			return true;
-		} else if (operand1.kind == Operand_Variable && strcmp(operand1.varName, operand2.varName) == 0) {
+		if (((operand1.kind == Operand_TemporaryVar) || (operand1.kind == Operand_Variable)) && 
+				(strcmp(operand1.varName, operand2.varName) == 0)) {
 			return true;
 		} else if (operand1.intValue == operand2.intValue) {
 			return true;
@@ -1205,7 +1226,7 @@ void printVar(Operand var) {
 	if (var.kind == Operand_Variable) {
 		printf("Named variable: %s\n", var.varName);
 	} else if (var.kind == Operand_TemporaryVar) {
-		printf("Temp variable: %d\n", var.tempNum);
+		printf("Temp variable: %s\n", var.varName);
 	} else {
 		printf("Not a variable\n");
 	}
