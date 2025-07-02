@@ -6,6 +6,7 @@
 #include <assert.h>
 #include <windows.h>
 
+#include "hashmap.h"
 #include "tree_sitter/api.h"
 #include "typedefs.h"
 #include "parser_defs.h"
@@ -13,26 +14,10 @@
 #include "strings.h"
 
 #include "strings.cpp"
+#include "hashmap.cpp"
 
 // Move some of them to some common file common.h sometime.
 #define arrayCount(a) (sizeof(a)/sizeof((a)[0]))
-
-template <typename T>
-struct SingleList {
-	T* first;
-	T* last;
-};
-
-template <typename T>
-void push(SingleList<T>* list, T* node) {
-	if (list->first == NULL) {
-		list->first = list->last = node;
-	} else {
-		list->last->next = node;
-		list->last = node;
-	}
-	node->next = NULL;
-}
 
 enum OperandKind {
 	Operand_Variable,
@@ -260,21 +245,6 @@ bool isMain(SourceCodeData data, TSNode node) {
 		}
 	}
 	return false;
-}
-
-void copyNodeStringOLD(SourceCodeData sourceData, TSNode node, char* dest) {
-	u32 start = pointToFlatIndex(sourceData.lineTable, ts_node_start_point(node));
-	u32 end = pointToFlatIndex(sourceData.lineTable, ts_node_end_point(node));
-	copyString(sourceData.source + start, dest, end - start);
-}
-
-char* copyNodeStringOLD(Arena* arena, SourceCodeData sourceData, TSNode node) {
-	u32 start = pointToFlatIndex(sourceData.lineTable, ts_node_start_point(node));
-	u32 end = pointToFlatIndex(sourceData.lineTable, ts_node_end_point(node));
-	u32 length = end - start;
-	char* result = arenaPushArray(arena, char, length + 1);
-	copyString(sourceData.source + start, result, length);
-	return result;
 }
 
 String stringFromNode(Arena* arena, SourceCodeData sourceData, TSNode node) {
@@ -1140,7 +1110,7 @@ struct VarSlot {
 };
 
 struct VarSlots {
-	SingleList<VarSlot> vars;
+	Hashmap varsMap;
 	u32 slotsCount;
 	u32 stackParamCount;
 	u32 slotsSpace;
@@ -1171,6 +1141,7 @@ bool equal(Operand operand1, Operand operand2) {
 }
 
 void addSlot(Arena* arena, VarSlots* slots, Operand var, VarSlotKind kind) {
+	assert(var.kind == Operand_Variable || var.kind == Operand_TemporaryVar);
 	VarSlot* slot = arenaPushStruct(arena, VarSlot);
 	slot->kind = kind;
 	slot->var = var;
@@ -1181,12 +1152,13 @@ void addSlot(Arena* arena, VarSlots* slots, Operand var, VarSlotKind kind) {
 		slot->index = slots->slotsCount;
 		slots->slotsCount++;
 	}
-	push(&slots->vars, slot);
+	hashmapAdd(arena, &slots->varsMap, var.varName, slot);
 }
 
 // For, we use a linked list for var -> index mapping.
 VarSlots assignVarsToSlots(Arena* arena, FuncDef* func) {
 	VarSlots result = {};
+	result.varsMap = hashmapCreate(arena, 4096);
 	u32 index = 0;
 	u32 paramsCount = 0;
 	// We add only the first parameters to the stack, others should be already there.
@@ -1237,7 +1209,10 @@ void printVar(Operand var) {
 }
 
 u32 getRspOffsetForVar(VarSlots varSlots, Operand var) {
-	for (VarSlot* slot = varSlots.vars.first; slot != NULL; slot = slot->next) {
+	assert(var.kind == Operand_Variable || var.kind == Operand_TemporaryVar);
+	KeyValuePair* pair = hashmapSearch(&varSlots.varsMap, var.varName);
+	if (pair != 0) {
+		VarSlot* slot = (VarSlot*)pair->value;
 		if (equal(slot->var, var)) {
 			u32 offset;
 			if (slot->kind == VarSlot_StackParam) {
@@ -1255,9 +1230,9 @@ u32 getRspOffsetForVar(VarSlots varSlots, Operand var) {
 	printf("Failed to find a variable:\n");
 	printVar(var);
 	printf("List:\n");
-	for (VarSlot* slot = varSlots.vars.first; slot != NULL; slot = slot->next) {
-		printVar(slot->var);
-	}
+	//for (VarSlot* slot = varSlots.vars.first; slot != NULL; slot = slot->next) {
+		//printVar(slot->var);
+	//}
 	printf("==========================\n");
 	assert(false); // Var has not been found
 	return 0;

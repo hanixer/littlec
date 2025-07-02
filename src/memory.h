@@ -41,12 +41,22 @@ Arena createArena(u64 size) {
 #define arenaPushArray(arena, T, count) (T*)arenaPushZero_(arena, sizeof(T) * (count), 8)
 #define arenaPushStruct(arena, T) (T*)arenaPushZero_(arena, sizeof(T), 8)
 
-#define sllQueueAdd(arena, queue, next, first, last, elem) if ((queue)->first == NULL) (queue)->first = (elem);\
-	else (queue)->last->next = (elem); (queue)->last = (elem)
+template <typename T>
+struct SingleList {
+	T* first;
+	T* last;
+};
 
-//#define sllQueuePush(first, last, elem) ((first == NULL) ?\
-	//first = last = elem, (elem)->next = NULL : \
-	//(last)->next = (elem), (last) = (elem), (elem)->next = NULL)
+template <typename T>
+void push(SingleList<T>* list, T* node) {
+	if (list->first == NULL) {
+		list->first = list->last = node;
+	} else {
+		list->last->next = node;
+		list->last = node;
+	}
+	node->next = NULL;
+}
 
 #define sllQueuePush(sll, elem) (((sll)->first == NULL) ?\
 	(sll)->first = (sll)->last = elem, (elem)->next = NULL : \
