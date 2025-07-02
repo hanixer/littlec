@@ -1,9 +1,10 @@
 #ifndef MEMORY_H
 #define MEMORY_H
 
-#include <cstdio>
+#include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#include <assert.h>
 #include <Windows.h>
 #include "typedefs.h"
 

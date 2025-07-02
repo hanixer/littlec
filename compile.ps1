@@ -19,7 +19,7 @@ if ($clean) {
     Remove-Item -Force $treeSitterLib
 }
 
-$commonCompilerArgs = @("-g")
+$commonCompilerArgs = @("-g", "-Wno-writable-strings")
 #$commonCompilerArgs = @("-Og", "-g")
 
 # Check if tree-sitter static library exists

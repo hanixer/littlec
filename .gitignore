@@ -5,4 +5,6 @@ test/*.exe
 test/*.pdb
 test/*.rdi
 test/*.ilk
+test/*.stmt
+*.raddbg_project
 

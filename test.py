@@ -16,12 +16,19 @@ failed_tests = []
 def handle_file(source):
     our_exe = source + '.exe'
     clang_exe = source + '.clang.exe'
-    subprocess.run([our_compiler_path, source, '-o', our_exe])
+    subprocess_result = subprocess.run([our_compiler_path, source, '-o', our_exe])
     if not os.path.exists(our_exe):
+        print()
+        print()
+        print('Our compiler has not created a program. Compiler\'s output:')
+        print(subprocess_result.stdout)
+        print()
+        print()
         return source, False
     subprocess.run(['clang.exe', '-Wno-constant-logical-operand', source, '-o', clang_exe])
     our_result = subprocess.run([our_exe])
     clang_result = subprocess.run([clang_exe])
+    #print(f'\n\nsource {source}, our {our_result.returncode}, clang {clang_result.returncode}, equal {our_result.returncode == clang_result.returncode}\n\n')
     return source, our_result.returncode == clang_result.returncode
 
 start_time = time.time()

@@ -1,3 +1,5 @@
 -IC:\Program Files\LLVM\include
 -Itree-sitter/lib/include
 -xc++
+-Wno-writable-strings
+

@@ -10,6 +10,9 @@
 #include "typedefs.h"
 #include "parser_defs.h"
 #include "memory.h"
+#include "strings.h"
+
+#include "strings.cpp"
 
 // Move some of them to some common file common.h sometime.
 #define arrayCount(a) (sizeof(a)/sizeof((a)[0]))
@@ -54,7 +57,7 @@ enum Reg {
 struct Operand {
 	OperandKind kind;
 	union {
-		char* varName;
+		String varName;
 		int intValue;
 		Reg reg;
 	};
@@ -123,7 +126,7 @@ struct Stmt {
 		} label;
 		struct {
 			Operand dest;
-			char* funcName;
+			String funcName;
 			SingleList<CallArg> args;
 			u32 argCount;
 		} call;
@@ -132,17 +135,17 @@ struct Stmt {
 };
 
 struct DeclaredVar {
-	char* name;
+	String name;
 	DeclaredVar* next;
 };
 
 struct Param {
-	char* name;
+	String name;
 	Param* next;
 };
 
 struct FuncSignature {
-	char* name;
+	String name;
 	SingleList<Param> params;
 	u32 paramCount;
 };
@@ -165,7 +168,7 @@ struct LineTable {
 };
 
 struct SourceCodeData {
-	const char* source;
+	char* source;
 	LineTable lineTable;
 };
 
@@ -222,7 +225,7 @@ void inline popLoopLabels(VisitData* data) {
 	data->loopLabels.free = node;
 }
 
-void addDeclaredVar(VisitData* data, char* name) {
+void addDeclaredVar(VisitData* data, String name) {
 	DeclaredVar* var = arenaPushStruct(data->arena, DeclaredVar);
 	var->name = name;
 	push(&data->currFunc->declearedVars, var);
@@ -232,22 +235,14 @@ u32 pointToFlatIndex(LineTable lineTable, TSPoint point) {
 	return lineTable.linesOffsets[point.row] + point.column;
 }
 
-bool nodeContentEqualsString(SourceCodeData data, TSNode node, const char* string) {
+bool nodeContentEqualsString(SourceCodeData data, TSNode node, String string) {
 	TSPoint pointStart = ts_node_start_point(node);
 	TSPoint pointEnd = ts_node_end_point(node);
 	u32 start = pointToFlatIndex(data.lineTable, pointStart);
 	u32 end = pointToFlatIndex(data.lineTable, pointEnd);
-	u32 i = start;
-	u32 j = 0;
-	for (; i < end && string[j] != 0; i++, j++) {
-		if (data.source[i] != string[j]) {
-			return false;
-		}
-	}
-	if (i < end) {
-		return false;
-	}
-	return true;
+	String sourceString = stringFromRange(data.source, start, end);
+	bool result = stringEqual(sourceString, string);
+	return result;
 }
 
 bool isMain(SourceCodeData data, TSNode node) {
@@ -258,7 +253,7 @@ bool isMain(SourceCodeData data, TSNode node) {
 			if (!ts_node_is_null(declarator2)) {
 				TSPoint start = ts_node_start_point(declarator2);
 				TSPoint end = ts_node_end_point(declarator2);
-				if (nodeContentEqualsString(data, declarator2, "main")) {
+				if (nodeContentEqualsString(data, declarator2, stringLit("main"))) {
 					return true;
 				}
 			}
@@ -267,18 +262,25 @@ bool isMain(SourceCodeData data, TSNode node) {
 	return false;
 }
 
-void copyNodeString(SourceCodeData sourceData, TSNode node, char* dest) {
+void copyNodeStringOLD(SourceCodeData sourceData, TSNode node, char* dest) {
 	u32 start = pointToFlatIndex(sourceData.lineTable, ts_node_start_point(node));
 	u32 end = pointToFlatIndex(sourceData.lineTable, ts_node_end_point(node));
 	copyString(sourceData.source + start, dest, end - start);
 }
 
-char* copyNodeString(Arena* arena, SourceCodeData sourceData, TSNode node) {
+char* copyNodeStringOLD(Arena* arena, SourceCodeData sourceData, TSNode node) {
 	u32 start = pointToFlatIndex(sourceData.lineTable, ts_node_start_point(node));
 	u32 end = pointToFlatIndex(sourceData.lineTable, ts_node_end_point(node));
 	u32 length = end - start;
 	char* result = arenaPushArray(arena, char, length + 1);
 	copyString(sourceData.source + start, result, length);
+	return result;
+}
+
+String stringFromNode(Arena* arena, SourceCodeData sourceData, TSNode node) {
+	u32 start = pointToFlatIndex(sourceData.lineTable, ts_node_start_point(node));
+	u32 end = pointToFlatIndex(sourceData.lineTable, ts_node_end_point(node));
+	String result = stringFromRangeCopy(arena, sourceData.source, start, end);
 	return result;
 }
 
@@ -295,18 +297,18 @@ Operand nextTemporaryVar(VisitData* data) {
 		*p = character;
 		p++;
 	}
-	char* varName = arenaPushArray(data->arena, char, digitsCount + 3);
+	String varName = stringCreate(data->arena, digitsCount + 2);
 
 	// Reverse the digits and copy to the result string.
 	char* src = buf;
-	char* dst = varName + digitsCount + 2 - 1;
+	char* dst = varName.data + digitsCount + 1; // TODO: check this part.
 	for (u32 i = 0; i < digitsCount; i++) {
 		*dst = *src;
 		src++;
 		dst--;
 	}
-	varName[0] = '$';
-	varName[1] = 't';
+	varName.data[0] = '$';
+	varName.data[1] = 't';
 	return {
 		.kind = Operand_TemporaryVar,
 		.varName = varName,
@@ -577,16 +579,17 @@ inline Operand assignToVarIfNeededAndReturn(VisitData* data, Operand expr, Opera
 Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 	TSSymbol nodeSymbol = ts_node_symbol(node);
 	if (nodeSymbol == sym_number_literal) {
-		char buf[256] = {};
-		copyNodeString(data->sourceCodeData, node, buf);
-		int literal = atoi(buf);
+		u32 start = pointToFlatIndex(data->sourceCodeData.lineTable, ts_node_start_point(node));
+		u32 end = pointToFlatIndex(data->sourceCodeData.lineTable, ts_node_end_point(node));
+		String s = stringFromRange(data->sourceCodeData.source, start, end); 
+		int literal = parseI32(s);
 		Operand expr = {
 			.kind = Operand_IntLiteral,
 			.intValue = literal
 		};
 		return assignToVarIfNeededAndReturn(data, expr, resultVar);
 	} else if (nodeSymbol == sym_identifier) {
-		char* name = copyNodeString(data->arena, data->sourceCodeData, node);
+		String name = stringFromNode(data->arena, data->sourceCodeData, node);
 		Operand expr = {
 			.kind = Operand_Variable,
 			.varName = name
@@ -758,7 +761,7 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 		TSNode left = ts_node_child(node, 0);
 		TSSymbol opSymbol = ts_node_symbol(ts_node_child(node, 1));
 		TSNode right = ts_node_child(node, 2);
-		char* varName = copyNodeString(data->arena, data->sourceCodeData, left);
+		String varName = stringFromNode(data->arena, data->sourceCodeData, left);
 		if (opSymbol == anon_sym_EQ) {
 			Operand dest = {
 				.kind = Operand_Variable,
@@ -844,7 +847,7 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 		Stmt* stmt = arenaPushStruct(data->arena, Stmt);
 		stmt->kind = Stmt_Call;
 		stmt->call.dest = (resultVar != NULL) ? *resultVar : nextTemporaryVar(data);
-		stmt->call.funcName = copyNodeString(data->arena, data->sourceCodeData, funcNode);
+		stmt->call.funcName = stringFromNode(data->arena, data->sourceCodeData, funcNode);
 		for (int i = 0; i < ts_node_named_child_count(argsNode); i++) {
 			TSNode argNode = ts_node_named_child(argsNode, i);
 			CallArg* arg = arenaPushStruct(data->arena, CallArg);
@@ -900,11 +903,11 @@ void visitStmt(VisitData* data, TSNode node) {
 		TSNode child2 = ts_node_named_child(node, 1);
 		TSSymbol childSymbol = ts_node_symbol(child2);
 		if (childSymbol == sym_identifier) {
-			char* name = copyNodeString(data->arena, data->sourceCodeData, child2);
+			String name = stringFromNode(data->arena, data->sourceCodeData, child2);
 			addDeclaredVar(data, name);
 		} else if (childSymbol == sym_init_declarator) {
 			TSNode identifier = ts_node_named_child(child2, 0);
-			char* name = copyNodeString(data->arena, data->sourceCodeData, identifier);
+			String name = stringFromNode(data->arena, data->sourceCodeData, identifier);
 			addDeclaredVar(data, name);
 			Operand dest = {
 				.kind = Operand_Variable,
@@ -1045,14 +1048,14 @@ void visitFunc(VisitData* data, TSNode node) {
 		return;
 	}
 
-	char* name = copyNodeString(data->arena, data->sourceCodeData, nameNode);
+	String name = stringFromNode(data->arena, data->sourceCodeData, nameNode);
 	funcDef->signature.name = name;
 
 	for (int i = 0; i < ts_node_named_child_count(parameters); i++) {
 		TSNode paramNode = ts_node_named_child(parameters, i);
 		TSNode paramNameNode = ts_node_child_by_field_id(paramNode, field_declarator);
 		Param* param = arenaPushStruct(data->arena, Param);
-		param->name = copyNodeString(data->arena, data->sourceCodeData, paramNameNode);
+		param->name = stringFromNode(data->arena, data->sourceCodeData, paramNameNode);
 		push(&funcDef->signature.params, param);
 	}
 
@@ -1158,7 +1161,7 @@ bool isVarOperand(Operand operand) {
 bool equal(Operand operand1, Operand operand2) {
 	if (operand1.kind == operand2.kind) {
 		if (((operand1.kind == Operand_TemporaryVar) || (operand1.kind == Operand_Variable)) && 
-				(strcmp(operand1.varName, operand2.varName) == 0)) {
+				stringEqual(operand1.varName, operand2.varName)) {
 			return true;
 		} else if (operand1.intValue == operand2.intValue) {
 			return true;
@@ -1223,12 +1226,13 @@ VarSlots assignVarsToSlots(Arena* arena, FuncDef* func) {
 }
 
 void printVar(Operand var) {
+	// TODO: update it.
 	if (var.kind == Operand_Variable) {
-		printf("Named variable: %s\n", var.varName);
+		//printf("Named variable: %s\n", var.varName);
 	} else if (var.kind == Operand_TemporaryVar) {
-		printf("Temp variable: %s\n", var.varName);
+		//printf("Temp variable: %s\n", var.varName);
 	} else {
-		printf("Not a variable\n");
+		//printf("Not a variable\n");
 	}
 }
 
@@ -1546,7 +1550,7 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 					}
 				}
 			}
-			fprintf(out, "\tcall\t%s\n", stmt->call.funcName);
+			fprintf(out, "\tcall\t%s\n", stringToCString(temp.arena, stmt->call.funcName));
 			writeInstruction2Operands(out, varSlots, "mov", stmt->call.dest, Reg_Eax);
 		} else {
 			const char* jumpInst = getJumpInstIfPossible(stmt->kind);
@@ -1564,8 +1568,11 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 }
 
 void writeFuncDef(Arena* arena, FILE* out, FuncDef* func) {
-	fprintf(out, "\t.globl\t%s\n", func->signature.name);
-	fprintf(out, "%s:\n", func->signature.name);
+	TemproraryMemory temp = beginTemporaryMemory(arena);
+	char* funcName = stringToCString(temp.arena, func->signature.name);
+	fprintf(out, "\t.globl\t%s\n", funcName);
+	fprintf(out, "%s:\n", funcName);
+	endTemporaryMemory(temp);
 	//fprintf(out, "\tint\t0x29\n"); // WOW!!!!
 	//fprintf(out, "\tint\t0x29\n"); // WOW!!!!
 	writeFuncBody(arena, out, func);
@@ -1597,6 +1604,175 @@ char* readEntireFile(Arena* arena, const char* filePath) {
 	return result;
 }
 
+void writeOperandDebug(Arena* arena, FILE* out, Operand operand) {
+	if (operand.kind == Operand_Variable || operand.kind == Operand_TemporaryVar) {
+		String name = stringCopy(arena, operand.varName);
+		fprintf(out, "%s", name.data);
+	} else if (operand.kind == Operand_IntLiteral) {
+		fprintf(out, "%d", operand.intValue);
+	} else if (operand.kind == Operand_Reg) {
+		fprintf(out, "%s", getRegString(operand.reg));
+	}
+}
+
+void writeAssignmentDebug(Arena* arena, FILE* out, Operand dest, Operator op, Operand* operands) {
+	writeOperandDebug(arena, out, dest);
+	fprintf(out, " = ");
+	writeOperandDebug(arena, out, operands[0]);
+	bool printSecond = false;
+	String opString = stringLit("");
+	switch (op) {
+		case Operator_Plus:
+			opString = stringLit("+");
+			printSecond = true;
+			break;
+		case Operator_Minus:
+			opString = stringLit("-");
+			printSecond = true;
+			break;
+		case Operator_Mult:
+			opString = stringLit("*");
+			printSecond = true;
+			break;
+		case Operator_Div:
+			opString = stringLit("/");
+			printSecond = true;
+			break;
+		case Operator_Assignment:
+			opString = stringLit("");
+			printSecond = false;
+			break;
+		case Operator_Negate:
+			opString = stringLit("-");
+			printSecond = false;
+			break;
+		case Operator_LogicalNot:
+			opString = stringLit("!");
+			printSecond = false;
+			break;
+		case Operator_LogicalAnd:
+			opString = stringLit("&&");
+			printSecond = true;
+			break;
+		case Operator_LogicalOr:
+			opString = stringLit("||");
+			printSecond = true;
+			break;
+		case Operator_Equal:
+			opString = stringLit("==");
+			printSecond = true;
+			break;
+		case Operator_NotEqual:
+			opString = stringLit("!=");
+			printSecond = true;
+			break;
+		case Operator_Greater:
+			opString = stringLit(">");
+			printSecond = true;
+			break;
+		case Operator_GreaterEqual:
+			opString = stringLit(">=");
+			printSecond = true;
+			break;
+		case Operator_Less:
+			opString = stringLit("<");
+			printSecond = true;
+			break;
+		case Operator_LessEqual:
+			opString = stringLit("<=");
+			printSecond = true;
+			break;
+	}
+	if (opString.size > 0) {
+		fprintf(out, " %s ", opString.data);
+	}
+	if (printSecond) {
+		writeOperandDebug(arena, out, operands[1]);
+	}
+	fprintf(out, "\n");
+}
+
+void writeStmtsDebug(Arena* arena, SingleList<FuncDef> funcDefs, String filePath) {
+	FILE* out = fopen(filePath.data, "w");
+	for (FuncDef* func = funcDefs.first; func != 0; func = func->next) {
+		TemproraryMemory temp = beginTemporaryMemory(arena);
+		String funcName = stringCopy(temp.arena, func->signature.name);
+		fprintf(out, "%s(", funcName.data);
+		for (Param* param = func->signature.params.first; param != 0; param = param->next) {
+			String paramName = stringCopy(temp.arena, param->name);
+			fprintf(out, "%s%s", paramName.data, (param->next != 0 ? ", " : ""));
+		}
+		fprintf(out, "):\n");
+		for (DeclaredVar* var = func->declearedVars.first; var != 0; var = var->next) {
+			String varName = stringCopy(arena, var->name);
+			fprintf(out, "var %s\n", varName.data);
+		}
+		for (Stmt* stmt = func->body.stmts.first; stmt != 0; stmt = stmt->next) {
+			switch (stmt->kind) {
+				case Stmt_Assignment:
+					writeAssignmentDebug(temp.arena, out, stmt->assign.dest, stmt->assign.op, stmt->assign.operands);
+					break;
+				case Stmt_Return:
+					fprintf(out, "return ");
+					writeOperandDebug(temp.arena, out, stmt->ret.operand);
+					fprintf(out, "\n");
+					break;
+				case Stmt_Break:
+					fprintf(out, "break\n");
+					break;
+				case Stmt_Continue:
+					fprintf(out, "continue\n");
+					break;
+				case Stmt_Compare:
+					fprintf(out, "cmp");
+					writeOperandDebug(temp.arena, out, stmt->cmp.operands[0]);
+					fprintf(out, ", ");
+					writeOperandDebug(temp.arena, out, stmt->cmp.operands[1]);
+					fprintf(out, "\n");
+					break;
+				case Stmt_Jump:
+				case Stmt_JumpEq:
+				case Stmt_JumpNotEq:
+				case Stmt_JumpLess:
+				case Stmt_JumpLessEq:
+				case Stmt_JumpGreater:
+				case Stmt_JumpGreaterEq: {
+					const char* s = getJumpInstIfPossible(stmt->kind);
+					if (s != 0) {
+						u32 label = stmt->jump.labelNum;
+						fprintf(out, "%s %ul\n", s, label);
+					} else {
+						fprintf(out, "<unknown jump>\n");
+					}
+					break;
+				}
+				case Stmt_MoveZeroExtend:
+					fprintf(out, "mvze\n");
+					break;
+				case Stmt_Label:
+					fprintf(out, "%ul:\n", stmt->label.labelNum);
+					break;
+				case Stmt_Call: {
+					String funcName = stringCopy(temp.arena, stmt->call.funcName);
+					fprintf(out, "%s(", funcName.data);
+					for (CallArg* arg = stmt->call.args.first; arg != 0; arg = arg->next) {
+						writeOperandDebug(temp.arena, out, arg->arg);
+						if (arg->next != 0) {
+							fprintf(out, ", ");
+						}
+					}
+					fprintf(out, ")\n");
+					break;
+				}
+			}
+
+		}
+		fprintf(out, "\n");
+		endTemporaryMemory(temp);
+	}
+	fclose(out);
+}
+
 int main(int argc, char** argv) {
 	Arena arena = createArena(1 * 1024 * 1024);
 
@@ -1615,12 +1791,20 @@ int main(int argc, char** argv) {
 	char* outputFile = argv[3];
 
 	// Build path to asm file.
-	char* substring = strstr(outputFile, ".exe");
-	assert(substring != NULL);
-	int outputNameLength = substring - outputFile;
-	char* asmFile = arenaPushArray(&arena, char, outputNameLength + 3);
-	memcpy(asmFile, outputFile, outputNameLength);
-	memcpy(asmFile + outputNameLength, ".s", 3);
+	// TODO: cleanup input file handling.
+	String outputFile1 = stringFromCString(outputFile);
+	String asmFile1;
+	String debugStmtFile1;
+	{
+		u64 index = stringFind(outputFile1, stringLit(".exe"));
+		if (index < outputFile1.size) {
+			asmFile1 = concatenate(&arena, stringSub(outputFile1, 0, index), stringLit(".s"));
+			debugStmtFile1 = concatenate(&arena, stringSub(outputFile1, 0, index), stringLit(".stmt"));
+		} else {
+			asmFile1 = concatenate(&arena, outputFile1, stringLit(".s"));
+			debugStmtFile1 = concatenate(&arena, outputFile1, stringLit(".stmt"));
+		}
+	}
 
 	char* fileData = readEntireFile(&arena, sourceFile);
 
@@ -1646,7 +1830,7 @@ int main(int argc, char** argv) {
 
 	TSParser* parser = ts_parser_new();
 	ts_parser_set_language(parser, tree_sitter_c());
-	const char* sourceCode = fileData;
+	char* sourceCode = fileData;
 	TSTree* tree = ts_parser_parse_string(
 		parser,
 		NULL,
@@ -1668,7 +1852,9 @@ int main(int argc, char** argv) {
 	ts_tree_delete(tree);
 	ts_parser_delete(parser);
 
-	FILE* out = fopen(asmFile, "w");
+	writeStmtsDebug(&arena, visitData.funcDefs, debugStmtFile1);
+
+	FILE* out = fopen(asmFile1.data, "w");
 	fprintf(out, "\t.text\n");
 	fprintf(out, "\t.intel_syntax noprefix\n");
 	fprintf(out, "\t.file\t\"test1.c\"\n");
@@ -1676,11 +1862,10 @@ int main(int argc, char** argv) {
 	for (FuncDef* func = visitData.funcDefs.first; func != NULL; func = func->next) {
 		writeFuncDef(&arena, out, func);
 	}
-	//writeFuncBody(&arena, out, visitData.currFuncBody);
 
 	fclose(out);
 
-	findAndExecuteClang(&arena, asmFile, outputFile);
+	findAndExecuteClang(&arena, asmFile1.data, outputFile);
 
 	return 0;
 }
