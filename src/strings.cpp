@@ -8,7 +8,9 @@ String stringFromCString(char* cstring) {
 }
 
 String stringCopy(Arena* arena, String string) {
-	String result = stringCreate(arena, string.size + 1);
+	String result;
+	result.data = arenaPushArray(arena, char, string.size + 1);
+	result.size = string.size;
 	memcpy(result.data, string.data, string.size);
 	result.data[string.size] = 0;
 	return result;

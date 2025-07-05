@@ -140,10 +140,16 @@ struct FuncBody {
 	u32 funcEndLabelNum;
 };
 
+struct VarInfo {
+	bool isPointer;
+};
+
 struct FuncDef {
 	FuncSignature signature;
 	FuncBody body;
 	SingleList<DeclaredVar> declearedVars;
+	Hashmap varInfoMap;
+	bool returnsPointer;
 	FuncDef* next;
 };
 
@@ -210,10 +216,30 @@ void inline popLoopLabels(VisitData* data) {
 	data->loopLabels.free = node;
 }
 
-void addDeclaredVar(VisitData* data, String name) {
+void addVarInfo(Arena* arena, FuncDef* func, String varName, bool isPointer) {
+	VarInfo* varInfo = arenaPushStruct(arena, VarInfo);
+	varInfo->isPointer = isPointer;
+	hashmapAdd(arena, &func->varInfoMap, varName, varInfo);
+}
+
+bool isVarPointer(FuncDef* func, Operand expr) {
+	bool isPointer = false; 
+	if (expr.kind == Operand_Variable || expr.kind == Operand_TemporaryVar) {
+		KeyValuePair* pair = hashmapSearch(&func->varInfoMap, expr.varName);
+		if (pair != 0) {
+			VarInfo* info = (VarInfo*)pair->value;
+			isPointer = info->isPointer;
+		}
+	}
+	return isPointer;
+}
+
+void addDeclaredVar(VisitData* data, String name, bool isPointer) {
 	DeclaredVar* var = arenaPushStruct(data->arena, DeclaredVar);
 	var->name = name;
 	push(&data->currFunc->declearedVars, var);
+	// TODO: looks like there is some redundancy.
+	addVarInfo(data->arena, data->currFunc, name, isPointer); 
 }
 
 u32 pointToFlatIndex(LineTable lineTable, TSPoint point) {
@@ -271,7 +297,7 @@ Operand nextTemporaryVar(VisitData* data) {
 
 	// Reverse the digits and copy to the result string.
 	char* src = buf;
-	char* dst = varName.data + digitsCount + 1; // TODO: check this part.
+	char* dst = varName.data + digitsCount + 1;
 	for (u32 i = 0; i < digitsCount; i++) {
 		*dst = *src;
 		src++;
@@ -298,6 +324,7 @@ Operand saveToVarIfLiteral(VisitData* data, Operand literal) {
 		stmt->assign.dest = nextTemporaryVar(data);
 		stmt->assign.operands[0] = literal;
 		addStmt(data, stmt);
+		addVarInfo(data->arena, data->currFunc, stmt->assign.dest.varName, false);
 		return stmt->assign.dest;
 	} else {
 		return literal;
@@ -373,9 +400,13 @@ Stmt* createUnaryOp(VisitData* data, Operator op, Operand operand, Operand* resu
 	Stmt* stmt = arenaPushStruct(data->arena, Stmt);
 	stmt->kind = Stmt_Assignment;
 	stmt->assign.op = op;
-	stmt->assign.dest = (resultVar != NULL) ?
-		*resultVar :
-		nextTemporaryVar(data);
+	if (resultVar != 0) {
+		stmt->assign.dest = *resultVar;
+	} else {
+		stmt->assign.dest = nextTemporaryVar(data);
+		// We assume this is not a pointer.
+		addVarInfo(data->arena, data->currFunc, stmt->assign.dest.varName, false);
+	}
 	stmt->assign.operands[0] = operand;
 	return stmt;
 }
@@ -591,11 +622,13 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 			assert(false);
 		}
 		if (pre) {
+			// Preincrement/predecrement
 			Operand expr = visitExpr(data, child1);
 			Stmt* assign = createAssignBinOp(data, op, expr, expr, createIntLiteral(1));
 			addStmt(data, assign);
 			return assignToVarIfNeededAndReturn(data, expr, resultVar);
 		} else if (ts_node_symbol(ts_node_parent(node)) == sym_expression_statement) {
+			// Postincrement/postdecrement.
 			// The case where
 			// the node's parent is an expression statement,
 			// like: a++;
@@ -605,10 +638,16 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 			addStmt(data, assign);
 			return assignToVarIfNeededAndReturn(data, expr, resultVar);
 		} else {
+			// Postincrement/postdecrement.
 			Operand expr = visitExpr(data, child0);
-			Operand finalResult = (resultVar != NULL) ?
-				*resultVar :
-				nextTemporaryVar(data);
+			Operand finalResult;
+			if (resultVar != 0) {
+				finalResult = *resultVar;
+			} else {
+				finalResult = nextTemporaryVar(data);
+				bool isPointer = isVarPointer(data->currFunc, expr);
+				addVarInfo(data->arena, data->currFunc, finalResult.varName, isPointer);
+			}
 			addStmt(data, createSimpleAssign(data, finalResult, expr));
 			addStmt(data, createAssignBinOp(data, op, expr, expr, createIntLiteral(1)));
 			return finalResult;
@@ -653,9 +692,12 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 			Stmt* finalMove = arenaPushStruct(data->arena, Stmt);
 			finalMove->kind = Stmt_Assignment;
 			finalMove->assign.op = Operator_Assignment;
-			finalMove->assign.dest = (resultVar != NULL) ? 
-				*resultVar : 
-				nextTemporaryVar(data);
+			if (resultVar != 0) {
+				finalMove->assign.dest = *resultVar;
+			} else {
+				finalMove->assign.dest = nextTemporaryVar(data);
+				addVarInfo(data->arena, data->currFunc, finalMove->assign.dest.varName, false);
+			}
 			finalMove->assign.operands[0] = {
 				.kind = Operand_Reg,
 				.reg = Reg_Eax
@@ -690,9 +732,12 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 			Stmt* finalMove = arenaPushStruct(data->arena, Stmt);
 			finalMove->kind = Stmt_Assignment;
 			finalMove->assign.op = Operator_Assignment;
-			finalMove->assign.dest = (resultVar != NULL) ?
-				*resultVar :
-				nextTemporaryVar(data);
+			if (resultVar != 0) {
+				finalMove->assign.dest = *resultVar;
+			} else {
+				finalMove->assign.dest = nextTemporaryVar(data);
+				addVarInfo(data->arena, data->currFunc, finalMove->assign.dest.varName, false);
+			}
 			finalMove->assign.operands[0] = {
 				.kind = Operand_Reg,
 				.reg = Reg_Eax
@@ -702,9 +747,16 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 		} else {
 			Operand left = visitExpr(data, ts_node_child(node, 0));
 			Operand right = visitExpr(data, ts_node_child(node, 2));
-			Operand dest = (resultVar != NULL) ?
-				*resultVar :
-				nextTemporaryVar(data);
+			Operand dest;
+			if (resultVar != 0) {
+				dest = *resultVar;
+			} else {
+				dest = nextTemporaryVar(data);
+				bool isLeftPointer = isVarPointer(data->currFunc, left);
+				bool isRightPointer = isVarPointer(data->currFunc, right);
+				bool isPointer = (isLeftPointer && !isRightPointer) || (!isLeftPointer && isRightPointer);
+				addVarInfo(data->arena, data->currFunc, dest.varName, isPointer);
+			}
 			Stmt* stmt = createAssignBinOp(data, op, dest, left, right);
 			addStmt(data, stmt);
 			return dest;
@@ -804,6 +856,7 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 			return *resultVar;
 		} else {
 			Operand resultVar = nextTemporaryVar(data);
+			addVarInfo(data->arena, data->currFunc, resultVar.varName, false);
 			Operand thenResult = visitExpr(data, thenExpr, &resultVar);
 			addStmt(data, createJump(data, Stmt_Jump, endLabelNum));
 			addStmt(data, createLabel(data, elseLabel.labelNum));
@@ -816,6 +869,18 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 		TSNode argsNode = ts_node_child_by_field_id(node, field_arguments);
 		Stmt* stmt = arenaPushStruct(data->arena, Stmt);
 		stmt->kind = Stmt_Call;
+		if (resultVar != 0) {
+			stmt->call.dest = *resultVar;
+		} else {
+			stmt->call.dest = nextTemporaryVar(data);
+			bool isPointer = false;
+			for (FuncDef* func = data->funcDefs.first; func != 0; func = func->next) {
+				if (stringEqual(func->signature.name, stmt->call.funcName)) {
+					isPointer = func->returnsPointer;
+				}
+			}
+			addVarInfo(data->arena, data->currFunc, stmt->call.dest.varName, isPointer);
+		}
 		stmt->call.dest = (resultVar != NULL) ? *resultVar : nextTemporaryVar(data);
 		stmt->call.funcName = stringFromNode(data->arena, data->sourceCodeData, funcNode);
 		for (int i = 0; i < ts_node_named_child_count(argsNode); i++) {
@@ -832,7 +897,6 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 	assert(false);
 	return createIntLiteral(11223344);
 }
-
 
 void visitStmt(VisitData* data, TSNode node) {
 	TSSymbol symbol = ts_node_symbol(node);
@@ -870,20 +934,34 @@ void visitStmt(VisitData* data, TSNode node) {
 			visitStmt(data, child);
 		}
 	} else if (symbol == sym_declaration) {
-		TSNode child2 = ts_node_named_child(node, 1);
-		TSSymbol childSymbol = ts_node_symbol(child2);
-		if (childSymbol == sym_identifier) {
-			String name = stringFromNode(data->arena, data->sourceCodeData, child2);
-			addDeclaredVar(data, name);
-		} else if (childSymbol == sym_init_declarator) {
-			TSNode identifier = ts_node_named_child(child2, 0);
-			String name = stringFromNode(data->arena, data->sourceCodeData, identifier);
-			addDeclaredVar(data, name);
-			Operand dest = {
-				.kind = Operand_Variable,
-				.varName = name,
-			};
-			visitExpr(data, ts_node_named_child(child2, 1), &dest);
+		TSNode child = ts_node_named_child(node, 1);
+		bool isPointer = false;
+		while (true) {
+			TSSymbol symbol = ts_node_symbol(child);
+			if (symbol == sym_identifier) {
+				// This is a simple variable declaration without initialization.
+				String name = stringFromNode(data->arena, data->sourceCodeData, child);
+				addDeclaredVar(data, name, isPointer);
+				break;
+			} else if (symbol == sym_init_declarator) {
+				// This is a variable declaration with initialization.
+				TSNode identifier = ts_node_named_child(child, 0);
+				String name = stringFromNode(data->arena, data->sourceCodeData, identifier);
+				addDeclaredVar(data, name, isPointer);
+				Operand dest = {
+					.kind = Operand_Variable,
+					.varName = name,
+				};
+				visitExpr(data, ts_node_named_child(child, 1), &dest);
+				break;
+			} else if (symbol == sym_pointer_declarator) {
+				// This is a pointer. Save this information and go to the child.
+				isPointer = true;
+				child = ts_node_named_child(child, 0);
+			} else {
+				fprintf(stderr, "Unhandled declarator case, symbol %d\n", symbol);
+				assert(false);
+			}
 		}
 	} else if (symbol == sym_if_statement) {
 		TSNode condNode = ts_node_child_by_field_id(node, field_condition);
@@ -1007,8 +1085,17 @@ void visitBody(VisitData* data, TSNode node) {
 }
 
 void visitFunc(VisitData* data, TSNode node) {
-	FuncDef* funcDef = arenaPushStruct(data->arena, FuncDef);
 	TSNode declarator = ts_node_child_by_field_id(node, field_declarator);
+	bool returnsPointer = false;
+	while (ts_node_symbol(declarator) != sym_function_declarator) {
+		if (ts_node_symbol(declarator) == sym_pointer_declarator) {
+			returnsPointer = true;
+			declarator = ts_node_named_child(declarator, 0);
+		} else {
+			fprintf(stderr, "Unexpected symbol for the return type of function: %d\n", ts_node_symbol(declarator));
+			assert(false);
+		}
+	}
 	TSNode nameNode = ts_node_child_by_field_id(declarator, field_declarator);
 	TSNode parameters = ts_node_child_by_field_id(declarator, field_parameters);
 	TSNode bodyNode = ts_node_child_by_field_id(node, field_body);
@@ -1018,15 +1105,26 @@ void visitFunc(VisitData* data, TSNode node) {
 		return;
 	}
 
+	FuncDef* funcDef = arenaPushStruct(data->arena, FuncDef);
+	funcDef->varInfoMap = hashmapCreate(data->arena, 4096);
 	String name = stringFromNode(data->arena, data->sourceCodeData, nameNode);
 	funcDef->signature.name = name;
 
 	for (int i = 0; i < ts_node_named_child_count(parameters); i++) {
 		TSNode paramNode = ts_node_named_child(parameters, i);
-		TSNode paramNameNode = ts_node_child_by_field_id(paramNode, field_declarator);
+		TSNode paramDeclarator = ts_node_child_by_field_id(paramNode, field_declarator);
+		bool isPointer = false;
+		while (ts_node_symbol(paramDeclarator) != sym_identifier) {
+			assert(!ts_node_is_null(paramDeclarator));
+			if (!isPointer && ts_node_symbol(paramDeclarator) == sym_pointer_declarator) {
+				isPointer = true;
+			}
+			paramDeclarator = ts_node_child_by_field_id(paramDeclarator, field_declarator);
+		}
 		Param* param = arenaPushStruct(data->arena, Param);
-		param->name = stringFromNode(data->arena, data->sourceCodeData, paramNameNode);
+		param->name = stringFromNode(data->arena, data->sourceCodeData, paramDeclarator);
 		push(&funcDef->signature.params, param);
+		addVarInfo(data->arena, funcDef, param->name, isPointer);
 	}
 
 	funcDef->body.funcEndLabelNum = nextLabelNum(data);
@@ -1590,7 +1688,17 @@ void writeOperandDebug(Arena* arena, FILE* out, Operand operand) {
 	}
 }
 
-void writeAssignmentDebug(Arena* arena, FILE* out, Operand dest, Operator op, Operand* operands) {
+void writeVarInfo(FILE* out, FuncDef* func, String varName) {
+	KeyValuePair* pair = hashmapSearch(&func->varInfoMap, varName);
+	if (pair != 0) {
+		VarInfo* varInfo = (VarInfo*)pair->value;
+		fprintf(out, "\t\t# %s\n", (varInfo->isPointer ? "pointer" : "not pointer"));
+	} else {
+		fprintf(out, "\n");
+	}
+}
+
+void writeAssignmentDebug(Arena* arena, FILE* out, FuncDef* func, Operand dest, Operator op, Operand* operands) {
 	writeOperandDebug(arena, out, dest);
 	fprintf(out, " = ");
 	writeOperandDebug(arena, out, operands[0]);
@@ -1664,7 +1772,11 @@ void writeAssignmentDebug(Arena* arena, FILE* out, Operand dest, Operator op, Op
 	if (printSecond) {
 		writeOperandDebug(arena, out, operands[1]);
 	}
-	fprintf(out, "\n");
+	if (dest.kind == Operand_TemporaryVar) {
+		writeVarInfo(out, func, dest.varName);
+	} else {
+		fprintf(out, "\n");
+	}
 }
 
 void writeStmtsDebug(Arena* arena, SingleList<FuncDef> funcDefs, String filePath) {
@@ -1680,12 +1792,13 @@ void writeStmtsDebug(Arena* arena, SingleList<FuncDef> funcDefs, String filePath
 		fprintf(out, "):\n");
 		for (DeclaredVar* var = func->declearedVars.first; var != 0; var = var->next) {
 			String varName = stringCopy(arena, var->name);
-			fprintf(out, "var %s\n", varName.data);
+			fprintf(out, "var %s", varName.data);
+			writeVarInfo(out, func, varName);
 		}
 		for (Stmt* stmt = func->body.stmts.first; stmt != 0; stmt = stmt->next) {
 			switch (stmt->kind) {
 				case Stmt_Assignment:
-					writeAssignmentDebug(temp.arena, out, stmt->assign.dest, stmt->assign.op, stmt->assign.operands);
+					writeAssignmentDebug(temp.arena, out, func, stmt->assign.dest, stmt->assign.op, stmt->assign.operands);
 					break;
 				case Stmt_Return:
 					fprintf(out, "return ");
@@ -1728,19 +1841,22 @@ void writeStmtsDebug(Arena* arena, SingleList<FuncDef> funcDefs, String filePath
 					fprintf(out, "%ul:\n", stmt->label.labelNum);
 					break;
 				case Stmt_Call: {
+					String varName = stringCopy(temp.arena, stmt->call.dest.varName);
 					String funcName = stringCopy(temp.arena, stmt->call.funcName);
-					fprintf(out, "%s(", funcName.data);
+					fprintf(out, "%s = %s(", varName.data, funcName.data);
 					for (CallArg* arg = stmt->call.args.first; arg != 0; arg = arg->next) {
 						writeOperandDebug(temp.arena, out, arg->arg);
 						if (arg->next != 0) {
 							fprintf(out, ", ");
 						}
 					}
-					fprintf(out, ")\n");
+					fprintf(out, ")");
+					if (stmt->call.dest.kind == Operand_TemporaryVar) {
+						writeVarInfo(out, func, stmt->call.dest.varName);
+					}
 					break;
 				}
 			}
-
 		}
 		fprintf(out, "\n");
 		endTemporaryMemory(temp);

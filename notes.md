@@ -13,6 +13,14 @@ Next constructs:
 * Call external functions
 * Local variables with the same name in different scopes.
 
+Alignment
+How can we handle alignment for variables?
+What information do we need for alignment?
+    a = b + c
+To determine the alignment of a, we need to know the alignment of b and c.
+If we save information about b & c.
+We need to know whether this is a pointer or not.
+
 
 What next?
 Pointers, arrays, other types (char), structs?
