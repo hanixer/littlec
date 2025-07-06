@@ -13,6 +13,15 @@ Next constructs:
 * Call external functions
 * Local variables with the same name in different scopes.
 
+Types
+We need to support types. Otherwise, we don't know the type of the expression after
+derefencing. We may need to create a temporary variable for storing the dereference result.
+Thus, knowing whether the deferencable expression is pointer is not sufficient.
+We also need to know whether the pointee is a pointer or not.
+So, the next step is to add support for types.
+For starters, the only type that we'll have are integers and pointers to integers or to
+pointers.
+
 Alignment
 How can we handle alignment for variables?
 What information do we need for alignment?
