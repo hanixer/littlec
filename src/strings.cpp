@@ -27,8 +27,9 @@ String stringFromRange(char* data, u64 start, u64 end) {
 String stringFromRangeCopy(Arena* arena, char* data, u64 start, u64 end) {
 	String result;
 	result.size = end - start;
-	result.data = arenaPushArray(arena, char, result.size);
+	result.data = arenaPushArray(arena, char, result.size + 1);
 	memcpy(result.data, data + start, result.size);
+	result.data[result.size] = 0;
 	return result;
 }
 

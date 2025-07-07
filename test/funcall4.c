@@ -16,3 +16,4 @@ int func5(int a, int b, int c, int d, int e) {
 int main() {
     return func6(1, 2, 3, 4, 5, 6) + func5(1, 2, 3, 4, 5);
 }
+
