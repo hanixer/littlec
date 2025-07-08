@@ -699,7 +699,7 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 				finalResult = nextTemporaryVar(data);
 				Type* type = getOperandType(data, expr);
 				assert(type != 0);
-				addVarType(data, expr.varName, type);
+				addVarType(data, finalResult.varName, type);
 			}
 			addStmt(data, createSimpleAssign(data, finalResult, expr));
 			addStmt(data, createAssignBinOp(data, op, expr, expr, createIntLiteral(1)));
@@ -1866,6 +1866,28 @@ void writeOperandDebug(Arena* arena, FILE* out, Operand operand) {
 	}
 }
 
+void writeTypeDebug(FILE* out, Type* type) {
+	fprintf(out, "\t\t# ");
+	if (type == 0) {
+		fprintf(out, "<undefined type>\n");
+	} else if (type->kind == Type_Int) {
+		fprintf(out, "int\n");
+	} else {
+		while (type != 0) {
+			if (type->kind == Type_Pointer) {
+				fprintf(out, "*");
+				type = type->pointee;
+			} else if (type->kind == Type_Int) {
+				fprintf(out, "int\n");
+				break;
+			} else {
+				fprintf(out, "<undefined type 2>\n");
+				break;
+			}
+		}
+	}
+}
+
 void writeAssignmentDebug(Arena* arena, FILE* out, FuncDef* func, Operand dest, Operator op, Operand* operands) {
 	writeOperandDebug(arena, out, dest);
 	fprintf(out, " = ");
@@ -1950,6 +1972,13 @@ void writeAssignmentDebug(Arena* arena, FILE* out, FuncDef* func, Operand dest, 
 	}
 	if (dest.kind == Operand_TemporaryVar) {
 		// TODO: write type info here
+		KeyValuePair* pair = hashmapSearch(&func->varTypeMap, dest.varName);
+		if (pair != 0) {
+			Type* type = (Type*)pair->value;
+			writeTypeDebug(out, type);
+		} else {
+			writeTypeDebug(out, 0);
+		}
 	} else {
 		fprintf(out, "\n");
 	}
@@ -1969,6 +1998,8 @@ void writeStmtsDebug(Arena* arena, SingleList<FuncDef> funcDefs, String filePath
 		for (DeclaredVar* var = func->declearedVars.first; var != 0; var = var->next) {
 			String varName = stringCopy(arena, var->name);
 			fprintf(out, "var %s", varName.data);
+			KeyValuePair* pair = hashmapSearch(&func->varTypeMap, varName);
+			writeTypeDebug(out, (pair == 0 ? 0 : (Type*)pair->value));
 		}
 		for (Stmt* stmt = func->body.stmts.first; stmt != 0; stmt = stmt->next) {
 			switch (stmt->kind) {
@@ -2027,7 +2058,10 @@ void writeStmtsDebug(Arena* arena, SingleList<FuncDef> funcDefs, String filePath
 					}
 					fprintf(out, ")");
 					if (stmt->call.dest.kind == Operand_TemporaryVar) {
-						// TODO: write type info here
+						KeyValuePair* pair = hashmapSearch(&func->varTypeMap, stmt->call.dest.varName);
+						writeTypeDebug(out, (pair == 0 ? 0 : (Type*)pair->value));
+					} else {
+						fprintf(out, "\n");
 					}
 					break;
 				}
