@@ -27,6 +27,7 @@ enum OperandKind {
 };
 
 enum Reg {
+	Reg_Rax,
 	Reg_Eax,
 	Reg_Al,
 	Reg_Rcx,
@@ -951,11 +952,11 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 			} else {
 				dest = nextTemporaryVar(data);
 				Type* type = 0;
-				if (value.kind == Operand_IntLiteral) {
-					type = createIntType(data);
-				} else if (value.kind == Operand_Variable || value.kind == Operand_TemporaryVar) {
+				if (value.kind == Operand_Variable || value.kind == Operand_TemporaryVar) {
 					type = getOperandType(data, value);
 					assert(type != 0);
+					assert(type->kind == Type_Pointer);
+					type = type->pointee;
 				} else {
 					assert(false);
 				}
@@ -1383,6 +1384,8 @@ struct VarSlot {
 	Operand var;
 	u32 index;
 	VarSlotKind kind;
+	u32 offset;
+	u32 size;
 };
 
 struct VarSlots {
@@ -1391,6 +1394,7 @@ struct VarSlots {
 	u32 stackParamCount;
 	u32 slotsSpace;
 	u32 bytesInFrame;
+	u32 lastOffset;
 };
 
 u32 align(u32 value, u32 alignment) {
@@ -1416,17 +1420,39 @@ bool equal(Operand operand1, Operand operand2) {
 	return false;
 }
 
-void addSlot(Arena* arena, VarSlots* slots, Operand var, VarSlotKind kind) {
+void addSlot(Arena* arena, FuncDef* func, VarSlots* slots, Operand var, VarSlotKind kind) {
 	assert(var.kind == Operand_Variable || var.kind == Operand_TemporaryVar);
 	VarSlot* slot = arenaPushStruct(arena, VarSlot);
 	slot->kind = kind;
 	slot->var = var;
-	if (kind == VarSlot_StackParam) {
-		slot->index = slots->stackParamCount;
-		slots->stackParamCount++;
+	KeyValuePair* pair = hashmapSearch(&func->varTypeMap, var.varName);
+	if (pair != 0) {
+		Type* type = (Type*)pair->value;
+		assert(type != 0);
+		u32 size;
+		u32 alignment;
+		if (type->kind == Type_Int) {
+			size = 4;
+			alignment = 4;
+		} else {
+			size = 8;
+			alignment = 8;
+		}
+		if (kind == VarSlot_StackParam) {
+			slot->index = slots->stackParamCount;
+			slots->stackParamCount++;
+		} else {
+			slots->lastOffset = align(slots->lastOffset, alignment);
+			slots->lastOffset += size;
+			slot->offset = slots->lastOffset;
+		}
+		slot->size = size;
 	} else {
-		slot->index = slots->slotsCount;
-		slots->slotsCount++;
+		TemproraryMemory temp = beginTemporaryMemory(arena);
+		String varName = stringCopy(temp.arena, var.varName);
+		fprintf(stderr, "Cannot find type of var: %s", varName.data);
+		assert(false);
+		endTemporaryMemory(temp);
 	}
 	hashmapAdd(arena, &slots->varsMap, var.varName, slot);
 }
@@ -1437,7 +1463,7 @@ VarSlots assignVarsToSlots(Arena* arena, FuncDef* func) {
 	result.varsMap = hashmapCreate(arena, 4096);
 	u32 index = 0;
 	u32 paramsCount = 0;
-	// We add only the first parameters to the stack, others should be already there.
+	// We add only the first four parameters to the stack, others should be already there.
 	for (Param* param = func->signature.params.first; 
 		 param != NULL; 
 		 param = param->next) {
@@ -1446,7 +1472,7 @@ VarSlots assignVarsToSlots(Arena* arena, FuncDef* func) {
 			.varName = param->name,
 		};
 		VarSlotKind kind = (paramsCount < 4) ? VarSlot_RegParam : VarSlot_StackParam;
-		addSlot(arena, &result, operand, kind);
+		addSlot(arena, func, &result, operand, kind);
 		paramsCount++;
 	}
 	for (DeclaredVar* var = func->declearedVars.first; var != NULL; var = var->next) {
@@ -1454,19 +1480,19 @@ VarSlots assignVarsToSlots(Arena* arena, FuncDef* func) {
 			.kind = Operand_Variable,
 			.varName = var->name
 		};
-		addSlot(arena, &result, operand, VarSlot_Local);
+		addSlot(arena, func, &result, operand, VarSlot_Local);
 	}
 	for (Stmt* stmt = func->body.stmts.first; stmt != NULL; stmt = stmt->next) {
 		if (stmt->kind == Stmt_Assignment && isVarOperand(stmt->assign.dest)) {
 			if (stmt->assign.dest.kind == Operand_Variable) {
 				continue;
 			}
-			addSlot(arena, &result, stmt->assign.dest, VarSlot_Local);
+			addSlot(arena, func, &result, stmt->assign.dest, VarSlot_Local);
 		} else if (stmt->kind == Stmt_Call && isVarOperand(stmt->call.dest)) {
 			if (stmt->call.dest.kind == Operand_Variable) {
 				continue;
 			}
-			addSlot(arena, &result, stmt->call.dest, VarSlot_Local);
+			addSlot(arena, func, &result, stmt->call.dest, VarSlot_Local);
 		}
 	}
 	result.slotsSpace = align(result.slotsCount * 4, 8);
@@ -1496,7 +1522,7 @@ u32 getRspOffsetForVar(VarSlots varSlots, Operand var) {
 				// 5 = (1 for return address) + (4 for register parameter slots)
 				offset = varSlots.bytesInFrame + (slot->index + 5) * 8;
 			} else {
-				offset = varSlots.bytesInFrame - (slot->index + 1) * 4;
+				offset = varSlots.bytesInFrame - slot->offset;
 			}
 			assert(offset >= 0);
 			return offset;
@@ -1514,8 +1540,43 @@ u32 getRspOffsetForVar(VarSlots varSlots, Operand var) {
 	return 0;
 }
 
+struct SizeAndOffset {
+	u32 size;
+	u32 offset;
+};
+
+SizeAndOffset getRspOffsetAndSizeForVar(VarSlots varSlots, Operand var) {
+	assert(var.kind == Operand_Variable || var.kind == Operand_TemporaryVar);
+	SizeAndOffset result = {};
+	KeyValuePair* pair = hashmapSearch(&varSlots.varsMap, var.varName);
+	if (pair != 0) {
+		VarSlot* slot = (VarSlot*)pair->value;
+		if (slot->kind == VarSlot_StackParam) {
+			// byteInFrame gives the offset to the return address.
+			// 5 = (1 for return address) + (4 for register parameter slots)
+			result.offset = varSlots.bytesInFrame + (slot->index + 5) * 8;
+		} else {
+			result.offset = varSlots.bytesInFrame - slot->offset;
+		}
+		result.size = slot->size;
+	} else {
+		printf("==========================\n");
+		printf("Failed to find a variable:\n");
+		printVar(var);
+		printf("List:\n");
+		//for (VarSlot* slot = varSlots.vars.first; slot != NULL; slot = slot->next) {
+			//printVar(slot->var);
+		//}
+		printf("==========================\n");
+		assert(false); // Var has not been found
+	}
+	return result;
+}
+
 const char* getRegString(Reg reg) {
 	switch (reg) {
+		case Reg_Rax:
+			return "rax";
 		case Reg_Eax:
 			return "eax";
 		case Reg_Al:
@@ -1546,8 +1607,39 @@ void writeOperand(FILE* out, Operand operand, VarSlots varSlots, bool newLine) {
 	} else if (operand.kind == Operand_Reg) {
 		fprintf(out, "%s", getRegString(operand.reg));
 	} else {
-		u32 operandOffset = getRspOffsetForVar(varSlots, operand);
-		fprintf(out, "dword ptr [rsp + %d]", operandOffset);
+		assert(operand.kind == Operand_Variable || operand.kind == Operand_TemporaryVar);
+		KeyValuePair* pair = hashmapSearch(&varSlots.varsMap, operand.varName);
+		if (pair != 0) {
+			VarSlot* slot = (VarSlot*)pair->value;
+			assert(slot != 0);
+			if (slot->size == 8) {
+				fprintf(out, "qword");
+			} else if (slot->size == 4) {
+				fprintf(out, "dword");
+			} else {
+				fprintf(stderr, "Unhandled size for variable: %u\n", slot->size);
+				assert(false);
+			}
+			u32 offset;
+			if (slot->kind == VarSlot_StackParam) {
+				// byteInFrame gives the offset to the return address.
+				// 5 = (1 for return address) + (4 for register parameter slots)
+				offset = varSlots.bytesInFrame + (slot->index + 5) * 8;
+			} else {
+				offset = varSlots.bytesInFrame - slot->offset;
+			}
+			fprintf(out, " ptr [rsp + %u]", offset);
+		} else {
+			printf("==========================\n");
+			printf("Failed to find a variable:\n");
+			printVar(operand);
+			printf("List:\n");
+			//for (VarSlot* slot = varSlots.vars.first; slot != NULL; slot = slot->next) {
+				//printVar(slot->var);
+			//}
+			printf("==========================\n");
+			assert(false); // Var has not been found
+		}
 	}
 	if (newLine) {
 		fprintf(out, "\n");
@@ -1653,7 +1745,7 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 	if (maxArgs > 4) {
 		varSlots.bytesInFrame += (maxArgs - 4) * 8;
 	}
-	varSlots.bytesInFrame += align(varSlots.slotsCount * 4, 8);
+	varSlots.bytesInFrame += align(varSlots.lastOffset, 8);
 	
 	fprintf(out, "\tsub\trsp, %d\n", varSlots.bytesInFrame);
 	// Move parameters to slots.
@@ -1718,6 +1810,20 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 				writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
 			} else if (stmt->assign.op == Operator_LogicalAnd) {
 				assert(false); // We should not get logical and at this point.
+			} else if (stmt->assign.op == Operator_AddressOf) {
+				// For now, we handle only local variables here.
+				writeInstruction2Operands(out, varSlots, "lea", Reg_Rax, stmt->assign.operands[0]);
+				writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Rax);
+			} else if (stmt->assign.op == Operator_Load) {
+				writeInstruction2Operands(out, varSlots, "mov", Reg_Rax, stmt->assign.operands[0]);
+				SizeAndOffset destSizeOff = getRspOffsetAndSizeForVar(varSlots, stmt->assign.dest);
+				if (destSizeOff.size == 8) {
+					fprintf(out, "\tmov\trax, qword ptr [rax]\n");
+					fprintf(out, "\tmov\tqword ptr [rsp + %u], rax\n", destSizeOff.offset);
+				} else {
+					fprintf(out, "\tmov\teax, dword ptr [rax]\n");
+					fprintf(out, "\tmov\tdword ptr [rsp + %u], eax\n", destSizeOff.offset);
+				 }
 			} else {
 				const char* opString;
 				if (stmt->assign.op == Operator_Plus) {
@@ -1743,6 +1849,25 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 					writeOperand(out, stmt->assign.operands[1], varSlots, true);
 					writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
 				}
+			}
+		} else if (stmt->kind == Stmt_Store) {
+			// move destination address to rax
+			// move value to rcx
+			assert(stmt->store.dest.kind == Operand_TemporaryVar || stmt->store.dest.kind == Operand_Variable);
+			SizeAndOffset destSizeOff = getRspOffsetAndSizeForVar(varSlots, stmt->store.dest);
+			assert(destSizeOff.size == 8);
+			fprintf(out, "\tmov\trax, qword ptr [rsp + %u]\n", destSizeOff.offset);
+			writeInstruction2Operands(out, varSlots, "mov", Reg_Rcx, stmt->store.value);
+			u32 valueSize = 4;
+			if (stmt->store.value.kind == Operand_TemporaryVar || stmt->store.value.kind == Operand_Variable) {
+				SizeAndOffset valueSizeOff = getRspOffsetAndSizeForVar(varSlots, stmt->store.value);
+				valueSize = valueSizeOff.size;
+			}
+			fprintf(out, "\tmov\t");
+			if (valueSize == 8) {
+				fprintf(out, "qword ptr [rax], rcx\n");
+			} else {
+				fprintf(out, "dword ptr [rax], ecx\n");
 			}
 		} else if (stmt->kind == Stmt_Return) {
 			fprintf(out, "\tmov\teax, ");
@@ -1824,8 +1949,6 @@ void writeFuncDef(Arena* arena, FILE* out, FuncDef* func) {
 	fprintf(out, "\t.globl\t%s\n", funcName);
 	fprintf(out, "%s:\n", funcName);
 	endTemporaryMemory(temp);
-	//fprintf(out, "\tint\t0x29\n"); // WOW!!!!
-	//fprintf(out, "\tint\t0x29\n"); // WOW!!!!
 	writeFuncBody(arena, out, func);
 	fprintf(out, "\tret\n\n");
 }
