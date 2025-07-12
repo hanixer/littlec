@@ -1410,8 +1410,7 @@ bool isVarOperand(Operand operand) {
 
 bool equal(Operand operand1, Operand operand2) {
 	if (operand1.kind == operand2.kind) {
-		if (((operand1.kind == Operand_TemporaryVar) || (operand1.kind == Operand_Variable)) && 
-				stringEqual(operand1.varName, operand2.varName)) {
+		if (isVarOperand(operand1) && stringEqual(operand1.varName, operand2.varName)) {
 			return true;
 		} else if (operand1.intValue == operand2.intValue) {
 			return true;
@@ -1711,10 +1710,6 @@ const char* getSetFlagInstForComparison(Operator op) {
 	}
 }
 
-bool isVar(Operand operand) {
-	return operand.kind == Operand_Variable || operand.kind == Operand_TemporaryVar;
-}
-
 void moveParamToSlot(FILE* out, VarSlots varSlots, Param* param, Reg reg) {
 	Operand operand = {
 		.kind = Operand_Variable,
@@ -1771,7 +1766,7 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 	for (Stmt* stmt = func->body.stmts.first; stmt != NULL; stmt = stmt->next) {
 		if (stmt->kind == Stmt_Assignment) {
 			if (stmt->assign.op == Operator_Assignment) {
-				if (isVar(stmt->assign.dest) && isVar(stmt->assign.operands[0])) {
+				if (isVarOperand(stmt->assign.dest) && isVarOperand(stmt->assign.operands[0])) {
 					writeInstruction2Operands(out, varSlots, "mov", Reg_Eax, stmt->assign.operands[0]);
 					writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
 				} else {
@@ -1853,21 +1848,23 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 		} else if (stmt->kind == Stmt_Store) {
 			// move destination address to rax
 			// move value to rcx
-			assert(stmt->store.dest.kind == Operand_TemporaryVar || stmt->store.dest.kind == Operand_Variable);
+			assert(isVarOperand(stmt->store.dest));
 			SizeAndOffset destSizeOff = getRspOffsetAndSizeForVar(varSlots, stmt->store.dest);
 			assert(destSizeOff.size == 8);
 			fprintf(out, "\tmov\trax, qword ptr [rsp + %u]\n", destSizeOff.offset);
-			writeInstruction2Operands(out, varSlots, "mov", Reg_Rcx, stmt->store.value);
 			u32 valueSize = 4;
-			if (stmt->store.value.kind == Operand_TemporaryVar || stmt->store.value.kind == Operand_Variable) {
-				SizeAndOffset valueSizeOff = getRspOffsetAndSizeForVar(varSlots, stmt->store.value);
+			SizeAndOffset valueSizeOff = {};
+			if (isVarOperand(stmt->store.value)) {
+				valueSizeOff = getRspOffsetAndSizeForVar(varSlots, stmt->store.value);
 				valueSize = valueSizeOff.size;
 			}
-			fprintf(out, "\tmov\t");
 			if (valueSize == 8) {
-				fprintf(out, "qword ptr [rax], rcx\n");
+				fprintf(out, "\tmov\trcx, qword ptr [rsp + %u]\n", valueSizeOff.offset);
+				fprintf(out, "\tmov\tqword ptr [rax], rcx\n");
 			} else {
-				fprintf(out, "dword ptr [rax], ecx\n");
+				fprintf(out, "\tmov\tecx, ");
+				writeOperand(out, stmt->store.value, varSlots, true);
+				fprintf(out, "\tmov\tdword ptr [rax], ecx\n");
 			}
 		} else if (stmt->kind == Stmt_Return) {
 			fprintf(out, "\tmov\teax, ");
@@ -1910,7 +1907,7 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 							arg = arg->next;
 							u32 slotIndex = 4;
 							for (; arg != NULL; arg = arg->next) {
-								if (arg->arg.kind == Operand_TemporaryVar || arg->arg.kind == Operand_Variable) {
+								if (isVarOperand(arg->arg)) {
 									for (int i = 0; i < 1; i++) {
 										fprintf(out, "\tmov\teax, ");
 										writeOperand(out, arg->arg, varSlots, true);
