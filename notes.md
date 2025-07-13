@@ -13,6 +13,9 @@ Next constructs:
 * Call external functions
 * Local variables with the same name in different scopes.
 
+Basic pointers work.
+Next I need to figure out how to do operations with different sizes more holistically.
+
 Types
 We need to support types. Otherwise, we don't know the type of the expression after
 derefencing. We may need to create a temporary variable for storing the dereference result.

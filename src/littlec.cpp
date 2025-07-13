@@ -1592,9 +1592,12 @@ const char* getRegString(Reg reg) {
 			return "r8";
 		case Reg_R8d:
 			return "r8d";
+		case Reg_R9:
+			return "r9";
 		case Reg_R9d:
 			return "r9d";
 		default:
+			fprintf(stderr, "Cannot get string for reg %d\n", reg);
 			assert(false);
 			return "wrongReg";
 	}
@@ -1710,12 +1713,47 @@ const char* getSetFlagInstForComparison(Operator op) {
 	}
 }
 
+Reg lowerRegSizeIfNeeded(u32 size, Reg regq) {
+	Reg result = regq;
+	if (size == 4) {
+		if (regq == Reg_Rcx) {
+			result = Reg_Ecx;
+		} else if (regq == Reg_Rdx) {
+			result = Reg_Edx;
+		} else if (regq == Reg_Rax) {
+			result = Reg_Eax;
+		} else if (regq == Reg_R8) {
+			result = Reg_R8d;
+		} else if (regq == Reg_R9) {
+			result = Reg_R9d;
+		}
+	}
+	return result;
+}
+
 void moveParamToSlot(FILE* out, VarSlots varSlots, Param* param, Reg reg) {
 	Operand operand = {
 		.kind = Operand_Variable,
 		.varName = param->name,
 	};
+	SizeAndOffset sizeOff = getRspOffsetAndSizeForVar(varSlots, operand);
+	reg = lowerRegSizeIfNeeded(sizeOff.size, reg);
 	writeInstruction2Operands(out, varSlots, "mov", operand, reg);
+}
+
+void passRegArgument(FILE* out, VarSlots varSlots, Reg reg, CallArg* arg) {
+	u32 argSize;
+	if (arg->arg.kind == Operand_IntLiteral) {
+		argSize = 4;
+		reg = lowerRegSizeIfNeeded(argSize, reg);
+		writeInstruction2Operands(out, varSlots, "mov", reg, arg->arg);
+	} else {
+		SizeAndOffset sizeOff = getRspOffsetAndSizeForVar(varSlots, arg->arg);
+		argSize = sizeOff.size;
+		reg = lowerRegSizeIfNeeded(argSize, reg);
+		fprintf(out, "\tmov\t%s, %s ptr [rsp + %u]\n",
+		  getRegString(reg), (argSize == 8 ? "qword" : "dword"), sizeOff.offset);
+	}
 }
 
 void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
@@ -1748,16 +1786,16 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 	//		stack 	R9		R8		RDX 	RCX
 	Param* param = func->signature.params.first;
 	if (param != NULL) {
-		moveParamToSlot(out, varSlots, param, Reg_Ecx);
+		moveParamToSlot(out, varSlots, param, Reg_Rcx);
 		param = param->next;
 		if (param != NULL) {
-			moveParamToSlot(out, varSlots, param, Reg_Edx);
+			moveParamToSlot(out, varSlots, param, Reg_Rdx);
 			param = param->next;
 			if (param != NULL) {
-				moveParamToSlot(out, varSlots, param, Reg_R8d);
+				moveParamToSlot(out, varSlots, param, Reg_R8);
 				param = param->next;
 				if (param != NULL) {
-					moveParamToSlot(out, varSlots, param, Reg_R9d);
+					moveParamToSlot(out, varSlots, param, Reg_R9);
 					param = param->next;
 				}
 			}
@@ -1894,25 +1932,28 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 			SingleList<CallArg> args = stmt->call.args;
 			CallArg* arg = stmt->call.args.first;
 			if (arg != NULL) {
-				writeInstruction2Operands(out, varSlots, "mov", Reg_Ecx, arg->arg);
+				passRegArgument(out, varSlots, Reg_Rcx, arg);
 				arg = arg->next;
 				if (arg != NULL) {
-					writeInstruction2Operands(out, varSlots, "mov", Reg_Edx, arg->arg);
+					passRegArgument(out, varSlots, Reg_Rdx, arg);
 					arg = arg->next;
 					if (arg != NULL) {
-						writeInstruction2Operands(out, varSlots, "mov", Reg_R8d, arg->arg);
+						passRegArgument(out, varSlots, Reg_R8, arg);
 						arg = arg->next;
 						if (arg != NULL) {
-							writeInstruction2Operands(out, varSlots, "mov", Reg_R9d, arg->arg);
+							passRegArgument(out, varSlots, Reg_R9, arg);
 							arg = arg->next;
 							u32 slotIndex = 4;
 							for (; arg != NULL; arg = arg->next) {
+								// TODO: Correct this for multiple sizes.
 								if (isVarOperand(arg->arg)) {
-									for (int i = 0; i < 1; i++) {
-										fprintf(out, "\tmov\teax, ");
-										writeOperand(out, arg->arg, varSlots, true);
-										fprintf(out, "\tmov\tdword ptr [rsp + %d], eax\n", slotIndex * 8);
-									}
+									SizeAndOffset sizeOff = getRspOffsetAndSizeForVar(varSlots, arg->arg);
+									Reg reg = lowerRegSizeIfNeeded(sizeOff.size, Reg_Rax);
+									const char* regStr = getRegString(reg);
+									fprintf(out, "\tmov\t%s, ", regStr);
+									writeOperand(out, arg->arg, varSlots, true);
+									fprintf(out, "\tmov\t%s ptr [rsp + %d], %s\n", 
+										(sizeOff.size == 8 ? "qword" : "dword"), slotIndex * 8, regStr);
 								} else {
 									fprintf(out, "\tmov\tdword ptr [rsp + %d], ", slotIndex * 8);
 									writeOperand(out, arg->arg, varSlots, true);
