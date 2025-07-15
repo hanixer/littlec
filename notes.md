@@ -8,13 +8,26 @@ Next constructs:
 * VVV Ternary operator
 * VVV Function declaration and call
 * Pointers
+    * Pointer arithmetic
 * Arrays
 * Structs
 * Call external functions
+* Global variables
+* Type conversions
 * Local variables with the same name in different scopes.
 
 Basic pointers work.
-Next I need to figure out how to do operations with different sizes more holistically.
+Next I need to figure out how to do operations with different sizes more logically.
+I will try to pass operation size to Stmt.
+I want to reduce the number of hashtable searches for variables.
+Can we add size and offset to operands?
+Offsets are platform-specific implementation details. Of course, I do platform-specific things in some places for TAC, but it would be better to avoid this whenever possible.
+For starters, we might assume that user is very smart and won't use operands of different sizes. 
+Later, we will add automatic conversions for pointer operations.
+
+I added sizes for assignment statements.
+Next, we need to add it for compare.
+Also, think about other statement kinds that might need size.
 
 Types
 We need to support types. Otherwise, we don't know the type of the expression after

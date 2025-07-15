@@ -95,6 +95,7 @@ struct CallArg {
 
 struct Stmt {
 	StmtKind kind;
+	u32 size;
 	union {
 		struct {
 			Operand operand;
@@ -272,6 +273,16 @@ Type* getOperandType(VisitData* data, Operand expr) {
 	return result;
 }
 
+u32 getSizeFromType(Type* type) {
+	u32 size;
+	if (type->kind == Type_Int) {
+		size = 4;
+	} else {
+		size = 8;
+	}
+	return size;
+}
+
 void addDeclaredVar(VisitData* data, String name, bool isPointer, Type* type) {
 	DeclaredVar* var = arenaPushStruct(data->arena, DeclaredVar);
 	var->name = name;
@@ -361,6 +372,7 @@ Operand saveToVarIfLiteral(VisitData* data, Operand literal) {
 		stmt->assign.op = Operator_Assignment;
 		stmt->assign.dest = nextTemporaryVar(data);
 		stmt->assign.operands[0] = literal;
+		stmt->size = 4;
 		addStmt(data, stmt);
 		addVarType(data, stmt->assign.dest.varName, createIntType(data));
 		return stmt->assign.dest;
@@ -377,6 +389,7 @@ Stmt* createCompareToConstant(VisitData* data, Operand operand, int constant) {
 		.kind = Operand_IntLiteral,
 		.intValue = constant
 	};
+	cmp->size = getSizeFromType(getOperandType(data, operand));
 	return cmp;
 }
 
@@ -390,6 +403,7 @@ Stmt* createAssignConstantToReg(VisitData* data, Reg reg, int constant) {
 		.kind = Operand_IntLiteral,
 		.intValue = constant
 	};
+	mov->size = 4;
 	return mov;
 }
 
@@ -420,6 +434,9 @@ Stmt* createAssignBinOp(VisitData* data, Operator op, Operand dest, Operand left
 	stmt->kind = Stmt_Assignment;
 	stmt->assign.op = op;
 	stmt->assign.dest = dest;
+	Type* type = getOperandType(data, dest);
+	u32 size = getSizeFromType(type);
+	stmt->size = size;
 	if (op == Operator_Div) {
 		// For divide operation, save the literal to a stack location.
 		stmt->assign.operands[0] = left;
@@ -434,6 +451,11 @@ Stmt* createAssignBinOp(VisitData* data, Operator op, Operand dest, Operand left
 	return stmt;
 }
 
+bool isIntOperand(VisitData* data, Operand operand) {
+	Type* type = getOperandType(data, operand);
+	return type != 0 && type->kind == Type_Int;
+}
+
 Stmt* createUnaryIntOp(VisitData* data, Operator op, Operand operand, Operand* resultVar) {
 	Stmt* stmt = arenaPushStruct(data->arena, Stmt);
 	stmt->kind = Stmt_Assignment;
@@ -445,6 +467,8 @@ Stmt* createUnaryIntOp(VisitData* data, Operator op, Operand operand, Operand* r
 		// We assume this is not a pointer.
 		addVarType(data, stmt->assign.dest.varName, createIntType(data));
 	}
+	assert(isIntOperand(data, stmt->assign.dest));
+	stmt->size = 4; // We assume that the type is always int.
 	stmt->assign.operands[0] = operand;
 	return stmt;
 }
@@ -455,6 +479,7 @@ Stmt* createSimpleAssign(VisitData* data, Operand left, Operand right) {
 	stmt->assign.op = Operator_Assignment;
 	stmt->assign.dest = left;
 	stmt->assign.operands[0] = right;
+	stmt->size = getSizeFromType(getOperandType(data, left));
 	return stmt;
 }
 
@@ -536,7 +561,6 @@ void visitSimpleCondition(VisitData* data, TSNode node, bool jumpOnTrue, LabelIn
 	addStmt(data, createJump(data, jumpKind, labelNum));
 }
 
-// This function returns true if thenLabel is used, otherwise false.
 void visitCondition(VisitData* data, TSNode node, bool jumpOnTrue, LabelInfo* thenLabel, LabelInfo* elseLabel) {
 	if (ts_node_symbol(node) == sym_parenthesized_expression) {
 		return visitCondition(data, ts_node_named_child(node, 0), jumpOnTrue, thenLabel, elseLabel);
@@ -551,6 +575,14 @@ void visitCondition(VisitData* data, TSNode node, bool jumpOnTrue, LabelInfo* th
 			cmp->kind = Stmt_Compare;
 			cmp->cmp.operands[0] = left;
 			cmp->cmp.operands[1] = right;
+			cmp->size = getSizeFromType(getOperandType(data, left));
+			/*
+			{
+				Type* rightType = getOperandType(data, right);
+				u32 rightSize = getSizeFromType(rightType);
+				assert(cmp->size == rightSize);
+			}
+			*/
 			addStmt(data, cmp);
 			StmtKind jumpKind;
 			switch (op) {
@@ -756,6 +788,8 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 				.kind = Operand_Reg,
 				.reg = Reg_Eax
 			};
+			assert(isIntOperand(data, finalMove->assign.dest));
+			finalMove->size = 4;
 			addStmt(data, finalMove);
 			return finalMove->assign.dest;
 		} else if (op == Operator_LogicalOr) {
@@ -796,6 +830,8 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 				.kind = Operand_Reg,
 				.reg = Reg_Eax
 			};
+			assert(isIntOperand(data, finalMove->assign.dest));
+			finalMove->size = 4;
 			addStmt(data, finalMove);
 			return finalMove->assign.dest;
 		} else {
@@ -900,18 +936,20 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 				} else {
 					stmt->assign.operands[1] = rightExpr;
 				}
+				stmt->size = getSizeFromType(getOperandType(data, stmt->assign.dest));
 				addStmt(data, stmt);
 				assert(resultVar == NULL);
 				return stmt->assign.dest;
 			}
 		} else if (leftSymbol == sym_pointer_expression) {
 			if (opSymbol == anon_sym_EQ) {
-				// This is a store operation.
+				// Store.
 				left = ts_node_child(left, 1);
 				Stmt* stmt = arenaPushStruct(data->arena, Stmt);
 				stmt->kind = Stmt_Store;
 				stmt->store.dest = visitExpr(data, left);
 				stmt->store.value = visitExpr(data, right);
+				stmt->size = getSizeFromType(getOperandType(data, stmt->store.dest));
 				addStmt(data, stmt);
 				return stmt->store.dest;
 			} else {
@@ -941,17 +979,19 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 			stmt->assign.dest = dest;
 			stmt->assign.op = Operator_AddressOf;
 			stmt->assign.operands[0] = value;
+			stmt->size = 8;
 			addStmt(data, stmt);
 			return dest;
 		} else if (opSymbol == anon_sym_STAR) {
 			// Load.
 			Operand value = visitExpr(data, child);
 			Operand dest;
+			Type* type;
 			if (resultVar != 0) {
 				dest = *resultVar;
+				type = getOperandType(data, *resultVar);
 			} else {
 				dest = nextTemporaryVar(data);
-				Type* type = 0;
 				if (value.kind == Operand_Variable || value.kind == Operand_TemporaryVar) {
 					type = getOperandType(data, value);
 					assert(type != 0);
@@ -967,6 +1007,7 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 			stmt->assign.dest = dest;
 			stmt->assign.op = Operator_Load;
 			stmt->assign.operands[0] = value;
+			stmt->size = getSizeFromType(type);
 			addStmt(data, stmt);
 			return dest;
 		}
@@ -1008,12 +1049,14 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 		Stmt* stmt = arenaPushStruct(data->arena, Stmt);
 		stmt->kind = Stmt_Call;
 		stmt->call.funcName = stringFromNode(data->arena, data->sourceCodeData, funcNode);
+		Type* returnType;
 		if (resultVar != 0) {
 			stmt->call.dest = *resultVar;
+			returnType = getOperandType(data, *resultVar);
 		} else {
 			stmt->call.dest = nextTemporaryVar(data);
 			bool isPointer = false;
-			Type* returnType = 0;
+			returnType = 0;
 			for (FuncDef* func = data->funcDefs.first; func != 0; func = func->next) {
 				if (stringEqual(func->signature.name, stmt->call.funcName)) {
 					returnType = func->returnType;
@@ -1021,6 +1064,8 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 			}
 			addVarType(data, stmt->call.dest.varName, returnType);
 		}
+		assert(returnType != 0);
+		stmt->size = getSizeFromType(returnType);
 		for (int i = 0; i < ts_node_named_child_count(argsNode); i++) {
 			TSNode argNode = ts_node_named_child(argsNode, i);
 			CallArg* arg = arenaPushStruct(data->arena, CallArg);
@@ -1046,6 +1091,7 @@ void visitStmt(VisitData* data, TSNode node) {
 		Stmt* stmt = arenaPushStruct(data->arena, Stmt);
 		stmt->kind = Stmt_Return;
 		stmt->ret.operand = expr;
+		stmt->size = getSizeFromType(getOperandType(data, expr));
 		addStmt(data, stmt);
 	} else if (symbol == sym_break_statement) {
 		if (data->loopLabels.top != NULL) {
@@ -1833,9 +1879,10 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 				fprintf(out, "\tmovzx\teax, al\n");
 				writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
 			} else if (isComparisonOp(stmt->assign.op)) {
-				fprintf(out, "\tmov\teax, ");
+				const char* reg = getRegString(lowerRegSizeIfNeeded(stmt->size, Reg_Rax));
+				fprintf(out, "\tmov\t%s, ", reg);
 				writeOperand(out, stmt->assign.operands[0], varSlots, true);
-				fprintf(out, "\tcmp\teax, ");
+				fprintf(out, "\tcmp\t%s, ", reg);
 				writeOperand(out, stmt->assign.operands[1], varSlots, true);
 				const char* inst = getSetFlagInstForComparison(stmt->assign.op);
 				fprintf(out, "\t%s\tal\n", inst);
@@ -1905,7 +1952,8 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 				fprintf(out, "\tmov\tdword ptr [rax], ecx\n");
 			}
 		} else if (stmt->kind == Stmt_Return) {
-			fprintf(out, "\tmov\teax, ");
+			const char* regStr = getRegString(lowerRegSizeIfNeeded(stmt->size, Reg_Rax));
+			fprintf(out, "\tmov\t%s, ", regStr);
 			writeOperand(out, stmt->ret.operand, varSlots, true);
 
 			// This will add a jump even if the label follows immediately.
@@ -1915,12 +1963,9 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 			writeInstruction2Operands(out, varSlots, "movzx", stmt->assign.dest, stmt->assign.operands[0]);
 		} else if (stmt->kind == Stmt_Compare) {
 			if (stmt->cmp.operands[0].kind != Operand_Reg) {
-				Operand eax = {
-					.kind = Operand_Reg,
-					.reg = Reg_Eax,
-				};
-				writeInstruction2Operands(out, varSlots, "mov", eax, stmt->cmp.operands[0]);
-				writeInstruction2Operands(out, varSlots, "cmp", eax, stmt->cmp.operands[1]);
+				Reg reg = lowerRegSizeIfNeeded(stmt->size, Reg_Rax);
+				writeInstruction2Operands(out, varSlots, "mov", reg, stmt->cmp.operands[0]);
+				writeInstruction2Operands(out, varSlots, "cmp", reg, stmt->cmp.operands[1]);
 			} else {
 				writeInstruction2Operands(out, varSlots, "cmp", stmt->cmp.operands[0], stmt->cmp.operands[1]);
 			}
@@ -1965,7 +2010,8 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 				}
 			}
 			fprintf(out, "\tcall\t%s\n", stringToCString(temp.arena, stmt->call.funcName));
-			writeInstruction2Operands(out, varSlots, "mov", stmt->call.dest, Reg_Eax);
+			Reg reg = lowerRegSizeIfNeeded(stmt->size, Reg_Rax);
+			writeInstruction2Operands(out, varSlots, "mov", stmt->call.dest, reg);
 		} else {
 			const char* jumpInst = getJumpInstIfPossible(stmt->kind);
 			if (jumpInst != NULL) {
@@ -2028,6 +2074,8 @@ void writeOperandDebug(Arena* arena, FILE* out, Operand operand) {
 }
 
 void writeTypeDebug(FILE* out, Type* type) {
+	fprintf(out, "\n");
+	return;
 	fprintf(out, "\t\t# ");
 	if (type == 0) {
 		fprintf(out, "<undefined type>\n");
@@ -2049,7 +2097,14 @@ void writeTypeDebug(FILE* out, Type* type) {
 	}
 }
 
-void writeAssignmentDebug(Arena* arena, FILE* out, FuncDef* func, Operand dest, Operator op, Operand* operands) {
+void writeSizeDebug(FILE* out, Stmt* stmt) {
+	fprintf(out, "\t\t# size = %u", stmt->size);
+}
+
+void writeAssignmentDebug(Arena* arena, FILE* out, FuncDef* func, Stmt* stmt) {
+	Operand dest = stmt->assign.dest;
+	Operator op = stmt->assign.op;
+	Operand* operands = stmt->assign.operands;
 	writeOperandDebug(arena, out, dest);
 	fprintf(out, " = ");
 	writeOperandDebug(arena, out, operands[0]);
@@ -2131,8 +2186,8 @@ void writeAssignmentDebug(Arena* arena, FILE* out, FuncDef* func, Operand dest, 
 	if (printSecond) {
 		writeOperandDebug(arena, out, operands[1]);
 	}
+	writeSizeDebug(out, stmt);
 	if (dest.kind == Operand_TemporaryVar) {
-		// TODO: write type info here
 		KeyValuePair* pair = hashmapSearch(&func->varTypeMap, dest.varName);
 		if (pair != 0) {
 			Type* type = (Type*)pair->value;
@@ -2165,11 +2220,12 @@ void writeStmtsDebug(Arena* arena, SingleList<FuncDef> funcDefs, String filePath
 		for (Stmt* stmt = func->body.stmts.first; stmt != 0; stmt = stmt->next) {
 			switch (stmt->kind) {
 				case Stmt_Assignment:
-					writeAssignmentDebug(temp.arena, out, func, stmt->assign.dest, stmt->assign.op, stmt->assign.operands);
+					writeAssignmentDebug(temp.arena, out, func, stmt);
 					break;
 				case Stmt_Return:
 					fprintf(out, "return ");
 					writeOperandDebug(temp.arena, out, stmt->ret.operand);
+					writeSizeDebug(out, stmt);
 					fprintf(out, "\n");
 					break;
 				case Stmt_Break:
@@ -2183,6 +2239,7 @@ void writeStmtsDebug(Arena* arena, SingleList<FuncDef> funcDefs, String filePath
 					writeOperandDebug(temp.arena, out, stmt->cmp.operands[0]);
 					fprintf(out, ", ");
 					writeOperandDebug(temp.arena, out, stmt->cmp.operands[1]);
+					writeSizeDebug(out, stmt);
 					fprintf(out, "\n");
 					break;
 				case Stmt_Jump:
@@ -2218,6 +2275,7 @@ void writeStmtsDebug(Arena* arena, SingleList<FuncDef> funcDefs, String filePath
 						}
 					}
 					fprintf(out, ")");
+					writeSizeDebug(out, stmt);
 					if (stmt->call.dest.kind == Operand_TemporaryVar) {
 						KeyValuePair* pair = hashmapSearch(&func->varTypeMap, stmt->call.dest.varName);
 						writeTypeDebug(out, (pair == 0 ? 0 : (Type*)pair->value));
@@ -2231,6 +2289,7 @@ void writeStmtsDebug(Arena* arena, SingleList<FuncDef> funcDefs, String filePath
 					writeOperandDebug(arena, out, stmt->store.dest);
 					fprintf(out, " = ");
 					writeOperandDebug(arena, out, stmt->store.value);
+					writeSizeDebug(out, stmt);
 					fprintf(out, "\n");
 					break;
 				}
