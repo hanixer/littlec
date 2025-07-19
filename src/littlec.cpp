@@ -44,7 +44,7 @@ struct Operand {
 	OperandKind kind;
 	union {
 		String varName;
-		int intValue;
+		i32 intValue;
 		Reg reg;
 	};
 };
@@ -152,11 +152,20 @@ struct FuncBody {
 enum TypeKind {
 	Type_Int,
 	Type_Pointer,
+	Type_Array
 };
 
 struct Type {
 	TypeKind kind;
-	Type* pointee;
+	union {
+		struct {
+			Type* pointee;
+		} pointer;
+		struct {
+			Type* element;
+			u32 size;
+		} array;
+	};
 };
 
 struct FuncDef {
@@ -240,7 +249,15 @@ Type* createIntType(VisitData* data) {
 Type* createPointerType(VisitData* data, Type* pointee) {
 	Type* result = arenaPushStruct(data->arena, Type);
 	result->kind = Type_Pointer;
-	result->pointee = pointee;
+	result->pointer.pointee = pointee;
+	return result;
+}
+
+Type* createArrayType(VisitData* data, Type* element, u32 size) {
+	Type* result = arenaPushStruct(data->arena, Type);
+	result->kind = Type_Array;
+	result->array.element = element;
+	result->array.size = size;
 	return result;
 }
 
@@ -662,13 +679,18 @@ void printTypeMap(Arena* arena, FuncDef* func) {
 	endTemporaryMemory(temp);
 }
 
+i32 parseIntLiteral(VisitData* data, TSNode node) {
+	u32 start = pointToFlatIndex(data->sourceCodeData.lineTable, ts_node_start_point(node));
+	u32 end = pointToFlatIndex(data->sourceCodeData.lineTable, ts_node_end_point(node));
+	String s = stringFromRange(data->sourceCodeData.source, start, end); 
+	i32 literal = parseI32(s);
+	return literal;
+}
+
 Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 	TSSymbol nodeSymbol = ts_node_symbol(node);
 	if (nodeSymbol == sym_number_literal) {
-		u32 start = pointToFlatIndex(data->sourceCodeData.lineTable, ts_node_start_point(node));
-		u32 end = pointToFlatIndex(data->sourceCodeData.lineTable, ts_node_end_point(node));
-		String s = stringFromRange(data->sourceCodeData.source, start, end); 
-		int literal = parseI32(s);
+		i32 literal = parseIntLiteral(data, node);
 		Operand expr = {
 			.kind = Operand_IntLiteral,
 			.intValue = literal
@@ -996,7 +1018,7 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 					type = getOperandType(data, value);
 					assert(type != 0);
 					assert(type->kind == Type_Pointer);
-					type = type->pointee;
+					type = type->pointer.pointee;
 				} else {
 					assert(false);
 				}
@@ -1152,6 +1174,12 @@ void visitStmt(VisitData* data, TSNode node) {
 				isPointer = true;
 				child = ts_node_named_child(child, 0);
 				type = createPointerType(data, type);
+			} else if (symbol == sym_array_declarator) {
+				TSNode sizeNode = ts_node_child_by_field_id(child, field_size);
+				child = ts_node_child_by_field_id(child, field_declarator);
+				assert(!ts_node_is_null(sizeNode));
+				i32 size = parseIntLiteral(data, sizeNode);
+				type = createArrayType(data, type, size);
 			} else {
 				fprintf(stderr, "Unhandled declarator case, symbol %d\n", symbol);
 				assert(false);
@@ -2074,18 +2102,19 @@ void writeOperandDebug(Arena* arena, FILE* out, Operand operand) {
 }
 
 void writeTypeDebug(FILE* out, Type* type) {
-	fprintf(out, "\n");
-	return;
+	//fprintf(out, "\n");
+	//return;
 	fprintf(out, "\t\t# ");
 	if (type == 0) {
 		fprintf(out, "<undefined type>\n");
-	} else if (type->kind == Type_Int) {
-		fprintf(out, "int\n");
 	} else {
 		while (type != 0) {
 			if (type->kind == Type_Pointer) {
 				fprintf(out, "*");
-				type = type->pointee;
+				type = type->pointer.pointee;
+			} else if (type->kind == Type_Array) {
+				fprintf(out, "[%u]", type->array.size);
+				type = type->array.element;
 			} else if (type->kind == Type_Int) {
 				fprintf(out, "int\n");
 				break;

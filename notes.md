@@ -7,16 +7,50 @@ Next constructs:
 * VVV For loop
 * VVV Ternary operator
 * VVV Function declaration and call
-* Pointers
+* VVV Pointers
     * Pointer arithmetic
 * Arrays
+    * Multi-dimensional arrays...
+* Add some other primitive types
 * Structs
 * Call external functions
 * Global variables
 * Type conversions
 * Local variables with the same name in different scopes.
 
-Basic pointers work.
+## Arrays
+
+What do we need to add?
+* Array type: element type and size.
+* Array access expression: a[ind]
+* Conversion from array to pointer.
+* Support array types in functions.
+* Different array initialization syntaxis.
+
+Where should I start?
+Let's start from parsing array type and propagating it to the IR.
+
+How do I represent array access in IR?
+The result of array access is a pointer.
+We need a base pointer, index, and element size.
+LLVM also add the array size if it is known, but I won't add that. I don't plan to add bounds checks.
+So this is going to be a Stmt with destination.
+
+### Different store operations
+
+Things that can be done today???
+
+There cna be many different things on the left side of assignment:
+* Local/global variables
+* Pointer dereferences
+* Array element access
+* Struct field access
+
+Starting from pointer we started to have an issue where we need to add a separate
+"store" case for each type of LHS.
+
+
+## Basic pointers work.
 Next I need to figure out how to do operations with different sizes more logically.
 I will try to pass operation size to Stmt.
 I want to reduce the number of hashtable searches for variables.
