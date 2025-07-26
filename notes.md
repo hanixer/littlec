@@ -49,6 +49,66 @@ There cna be many different things on the left side of assignment:
 Starting from pointer we started to have an issue where we need to add a separate
 "store" case for each type of LHS.
 
+What are operations and statements related to pointers at this point?
+* Store by pointer.
+* Address-of operation.
+* Dereference operation.
+
+Perhaps, the easiest thing here would do the copy of this thing for arrays:
+* Store in array element.
+* Get array element.
+
+So, we need to convert this form:
+
+```
+base[index] 
+```
+
+to this
+
+```
+dword ptr [rsp - varoffset + index * 4]
+```
+
+The case where the index is a literal is easy. We can just calculate it 
+in compile time and pass to assembly.
+
+The case with a local variable index is a bit harder.
+We need to compute that index.
+We need to fetch it from the stack and put the register.
+We can also multiply the register by the element size.
+Or, we can pass the size to the instruction itself.
+
+How can we translate this?
+
+```
+a = ar[i];
+```
+
+```
+mov eax, dword ptr [rsp - 36]
+movsxd rcx, dword ptr [rsp - 32]
+mov dword ptr [rsp - 40 + 4*rcx], eax
+```
+
+Next one:
+
+```
+ar[i] = *p;
+```
+
+```
+mov rcx, qword ptr [rsp - 40]
+mov eax, dword ptr [rcx]
+movsxd rcx, dword ptr [rsp - 36]
+mov dword ptr [rsp - 16 + 4*rcx], eax
+```
+
+
+For now, we use rax as an intermediate storage for general computation. 
+rcx as intermediate for store operation via pointer.
+Can we take another register for array operation?
+Can we re-use rcx for this purpose?
 
 ## Basic pointers work.
 Next I need to figure out how to do operations with different sizes more logically.

@@ -65,7 +65,9 @@ enum StmtKind {
 	Stmt_MoveZeroExtend,
 	Stmt_Label,
 	Stmt_Call,
-	Stmt_Store,
+	Stmt_StorePointer,
+	Stmt_LoadArray,
+	Stmt_StoreArray,
 };
 
 enum Operator {
@@ -85,7 +87,7 @@ enum Operator {
 	Operator_Less,
 	Operator_LessEqual,
 	Operator_AddressOf,
-	Operator_Load,
+	Operator_LoadPointer,
 };
 
 struct CallArg {
@@ -123,7 +125,17 @@ struct Stmt {
 		struct {
 			Operand dest;
 			Operand value;
-		} store;
+		} storePtr;
+		struct {
+			Operand dest;
+			Operand base;
+			Operand index;
+		} loadArr;
+		struct {
+			Operand base;
+			Operand index;
+			Operand value;
+		} storeArr;
 	};
 	Stmt* next;
 };
@@ -920,10 +932,8 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 					.varName = varName
 				};
 				Operand rightExpr = visitExpr(data, right, &dest);
-				Stmt* stmt = createSimpleAssign(data, dest, rightExpr);
-				addStmt(data, stmt);
 				assert(resultVar == NULL); // TODO: What should we do here? Theoretically this is possible: a = b = 3;
-				return stmt->assign.dest;
+				return dest;
 			} else {
 				Operand rightExpr = visitExpr(data, right);
 				Operator op;
@@ -968,12 +978,35 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 				// Store.
 				left = ts_node_child(left, 1);
 				Stmt* stmt = arenaPushStruct(data->arena, Stmt);
-				stmt->kind = Stmt_Store;
-				stmt->store.dest = visitExpr(data, left);
-				stmt->store.value = visitExpr(data, right);
-				stmt->size = getSizeFromType(getOperandType(data, stmt->store.dest));
+				stmt->kind = Stmt_StorePointer;
+				stmt->storePtr.dest = visitExpr(data, left);
+				stmt->storePtr.value = visitExpr(data, right);
+				stmt->size = getSizeFromType(getOperandType(data, stmt->storePtr.dest));
 				addStmt(data, stmt);
-				return stmt->store.dest;
+				return stmt->storePtr.dest;
+			} else {
+				fprintf(stderr, "Symbol %d is not implemented for pointers on the left\n", opSymbol);
+				assert(false);
+			}
+		} else if (leftSymbol == sym_subscript_expression) {
+			if (opSymbol == anon_sym_EQ) {
+				// Store in array.
+				TSNode argumentNode = ts_node_child_by_field_id(left, field_argument);
+				TSNode indexNode = ts_node_child_by_field_id(left, field_index);
+				Stmt* stmt = arenaPushStruct(data->arena, Stmt);
+				stmt->kind = Stmt_StoreArray;
+				stmt->storeArr.base = visitExpr(data, argumentNode);
+				stmt->storeArr.index = visitExpr(data, indexNode);
+				stmt->storeArr.value = visitExpr(data, right);
+				Type* type = getOperandType(data, stmt->storeArr.base);
+				if (type != 0 && type->kind == Type_Array) {
+					stmt->size = getSizeFromType(type->array.element);
+				} else {
+					fprintf(stderr, "Cannot get array type for assignment\n");
+					assert(false);
+				}
+				addStmt(data, stmt);
+				return stmt->storeArr.value; // TODO: Is it fine to return the value here?
 			} else {
 				fprintf(stderr, "Symbol %d is not implemented for pointers on the left\n", opSymbol);
 				assert(false);
@@ -1027,12 +1060,37 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 			Stmt* stmt = arenaPushStruct(data->arena, Stmt);
 			stmt->kind = Stmt_Assignment;
 			stmt->assign.dest = dest;
-			stmt->assign.op = Operator_Load;
+			stmt->assign.op = Operator_LoadPointer;
 			stmt->assign.operands[0] = value;
 			stmt->size = getSizeFromType(type);
 			addStmt(data, stmt);
 			return dest;
 		}
+	} else if (nodeSymbol == sym_subscript_expression) {
+		TSNode argumentNode = ts_node_child_by_field_id(node, field_argument);
+		TSNode indexNode = ts_node_child_by_field_id(node, field_index);
+		Stmt* stmt = arenaPushStruct(data->arena, Stmt);
+		stmt->kind = Stmt_LoadArray;
+		stmt->loadArr.base = visitExpr(data, argumentNode);
+		stmt->loadArr.index = visitExpr(data, indexNode);
+		Type* type = 0;
+		if (resultVar != 0) {
+			stmt->loadArr.dest = *resultVar;
+			type = getOperandType(data, *resultVar);
+		} else {
+			stmt->loadArr.dest = nextTemporaryVar(data);
+			Type* arrType = getOperandType(data, stmt->loadArr.base);
+			if (arrType != 0 && arrType->kind == Type_Array) {
+				type = arrType->array.element;
+				addVarType(data, stmt->loadArr.dest.varName, type);
+			} else {
+				fprintf(stderr, "Incorrect or missing type for load array element\n");
+				assert(false);
+			}
+		}
+		stmt->size = getSizeFromType(type);
+		addStmt(data, stmt);
+		return stmt->loadArr.dest;
 	} else if (nodeSymbol == sym_conditional_expression) {
 		// if condition is false, jump to elseLabel
 		// do thenExpr
@@ -1493,6 +1551,27 @@ bool equal(Operand operand1, Operand operand2) {
 	return false;
 }
 
+struct SizeAlignment {
+	u32 size;
+	u32 alignment;
+};
+
+SizeAlignment getSizeAndAlignmentForType(Type* type) {
+	SizeAlignment sizeAlign;
+	if (type->kind == Type_Int) {
+		sizeAlign.size = 4;
+		sizeAlign.alignment = 4;
+	} else if (type->kind == Type_Array) {
+		SizeAlignment elementSizeAlign = getSizeAndAlignmentForType(type->array.element);
+		sizeAlign.size = elementSizeAlign.size * type->array.size;
+		sizeAlign.alignment = elementSizeAlign.alignment;
+	} else {
+		sizeAlign.size = 8;
+		sizeAlign.alignment = 8;
+	}
+	return sizeAlign;
+}
+
 void addSlot(Arena* arena, FuncDef* func, VarSlots* slots, Operand var, VarSlotKind kind) {
 	assert(var.kind == Operand_Variable || var.kind == Operand_TemporaryVar);
 	VarSlot* slot = arenaPushStruct(arena, VarSlot);
@@ -1502,15 +1581,9 @@ void addSlot(Arena* arena, FuncDef* func, VarSlots* slots, Operand var, VarSlotK
 	if (pair != 0) {
 		Type* type = (Type*)pair->value;
 		assert(type != 0);
-		u32 size;
-		u32 alignment;
-		if (type->kind == Type_Int) {
-			size = 4;
-			alignment = 4;
-		} else {
-			size = 8;
-			alignment = 8;
-		}
+		SizeAlignment sizeAlign = getSizeAndAlignmentForType(type);
+		u32 size = sizeAlign.size;
+		u32 alignment = sizeAlign.alignment;
 		if (kind == VarSlot_StackParam) {
 			slot->index = slots->stackParamCount;
 			slots->stackParamCount++;
@@ -1528,6 +1601,25 @@ void addSlot(Arena* arena, FuncDef* func, VarSlots* slots, Operand var, VarSlotK
 		endTemporaryMemory(temp);
 	}
 	hashmapAdd(arena, &slots->varsMap, var.varName, slot);
+}
+
+Operand* tryGetAssignedOperand(Stmt* stmt) {
+	Operand* result;
+	switch (stmt->kind) {
+	case Stmt_Assignment:
+		result = &stmt->assign.dest;
+		break;
+	case Stmt_Call:
+		result = &stmt->call.dest;
+		break;
+	case Stmt_LoadArray:
+		result = &stmt->loadArr.dest;
+		break;
+	default:
+		result = 0;
+		break;
+	}
+	return result;
 }
 
 // For, we use a linked list for var -> index mapping.
@@ -1556,16 +1648,9 @@ VarSlots assignVarsToSlots(Arena* arena, FuncDef* func) {
 		addSlot(arena, func, &result, operand, VarSlot_Local);
 	}
 	for (Stmt* stmt = func->body.stmts.first; stmt != NULL; stmt = stmt->next) {
-		if (stmt->kind == Stmt_Assignment && isVarOperand(stmt->assign.dest)) {
-			if (stmt->assign.dest.kind == Operand_Variable) {
-				continue;
-			}
-			addSlot(arena, func, &result, stmt->assign.dest, VarSlot_Local);
-		} else if (stmt->kind == Stmt_Call && isVarOperand(stmt->call.dest)) {
-			if (stmt->call.dest.kind == Operand_Variable) {
-				continue;
-			}
-			addSlot(arena, func, &result, stmt->call.dest, VarSlot_Local);
+		Operand* dest = tryGetAssignedOperand(stmt);
+		if (dest != 0 && isVarOperand(*dest)) {
+			addSlot(arena, func, &result, *dest, VarSlot_Local);
 		}
 	}
 	result.slotsSpace = align(result.slotsCount * 4, 8);
@@ -1674,6 +1759,18 @@ const char* getRegString(Reg reg) {
 			fprintf(stderr, "Cannot get string for reg %d\n", reg);
 			assert(false);
 			return "wrongReg";
+	}
+}
+
+char* getWordStringFromSize(u64 size) {
+	if (size == 8) {
+		return "qword";
+	} else if (size == 4) {
+		return "dword";
+	} else {
+		fprintf(stderr, "Cannot get word string for size %llu\n", size);
+		assert(false);
+		return "dword";
 	}
 }
 
@@ -1826,7 +1923,7 @@ void passRegArgument(FILE* out, VarSlots varSlots, Reg reg, CallArg* arg) {
 		argSize = sizeOff.size;
 		reg = lowerRegSizeIfNeeded(argSize, reg);
 		fprintf(out, "\tmov\t%s, %s ptr [rsp + %u]\n",
-		  getRegString(reg), (argSize == 8 ? "qword" : "dword"), sizeOff.offset);
+		  getRegString(reg), getWordStringFromSize(argSize), sizeOff.offset);
 	}
 }
 
@@ -1922,7 +2019,7 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 				// For now, we handle only local variables here.
 				writeInstruction2Operands(out, varSlots, "lea", Reg_Rax, stmt->assign.operands[0]);
 				writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Rax);
-			} else if (stmt->assign.op == Operator_Load) {
+			} else if (stmt->assign.op == Operator_LoadPointer) {
 				writeInstruction2Operands(out, varSlots, "mov", Reg_Rax, stmt->assign.operands[0]);
 				SizeAndOffset destSizeOff = getRspOffsetAndSizeForVar(varSlots, stmt->assign.dest);
 				if (destSizeOff.size == 8) {
@@ -1958,17 +2055,17 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 					writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
 				}
 			}
-		} else if (stmt->kind == Stmt_Store) {
+		} else if (stmt->kind == Stmt_StorePointer) {
 			// move destination address to rax
 			// move value to rcx
-			assert(isVarOperand(stmt->store.dest));
-			SizeAndOffset destSizeOff = getRspOffsetAndSizeForVar(varSlots, stmt->store.dest);
+			assert(isVarOperand(stmt->storePtr.dest));
+			SizeAndOffset destSizeOff = getRspOffsetAndSizeForVar(varSlots, stmt->storePtr.dest);
 			assert(destSizeOff.size == 8);
 			fprintf(out, "\tmov\trax, qword ptr [rsp + %u]\n", destSizeOff.offset);
 			u32 valueSize = 4;
 			SizeAndOffset valueSizeOff = {};
-			if (isVarOperand(stmt->store.value)) {
-				valueSizeOff = getRspOffsetAndSizeForVar(varSlots, stmt->store.value);
+			if (isVarOperand(stmt->storePtr.value)) {
+				valueSizeOff = getRspOffsetAndSizeForVar(varSlots, stmt->storePtr.value);
 				valueSize = valueSizeOff.size;
 			}
 			if (valueSize == 8) {
@@ -1976,8 +2073,81 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 				fprintf(out, "\tmov\tqword ptr [rax], rcx\n");
 			} else {
 				fprintf(out, "\tmov\tecx, ");
-				writeOperand(out, stmt->store.value, varSlots, true);
+				writeOperand(out, stmt->storePtr.value, varSlots, true);
 				fprintf(out, "\tmov\tdword ptr [rax], ecx\n");
+			}
+		} else if (stmt->kind == Stmt_LoadArray) {
+			assert(isVarOperand(stmt->loadArr.dest));
+			// We assume that the array is allocated on the stack.
+			// If the index is a literal:
+			// mov eax, dword ptr [rsp + arrOffset + 4 * index]
+			// mov dest, eax
+			// If the index is a variable:
+			// movxsd rcx, dword ptr [rsp + indexOffset]
+			// mov eax, dword ptr [rsp + arrOffset + 4 * rcx]
+			// mov dest, eax
+			SizeAndOffset arrSizeOff = getRspOffsetAndSizeForVar(varSlots, stmt->loadArr.base);
+			const char* regStr = getRegString(lowerRegSizeIfNeeded(stmt->size, Reg_Rax));
+			if (stmt->loadArr.index.kind == Operand_IntLiteral) {
+				fprintf(out, "\tmov\t%s, %s ptr [rsp + %u + %u * %u]\n", 
+					regStr, getWordStringFromSize(stmt->size), arrSizeOff.offset, stmt->size, stmt->loadArr.index.intValue);
+			} else {
+				SizeAndOffset indexOff = getRspOffsetAndSizeForVar(varSlots, stmt->loadArr.index);
+				fprintf(out, "\tmovsxd\trcx, ");
+				writeOperand(out, stmt->loadArr.index, varSlots, true);
+				fprintf(out, "\tmov\t%s, %s ptr [rsp + %u + %u * rcx]\n", 
+					regStr, getWordStringFromSize(stmt->size), arrSizeOff.offset, stmt->size);
+			}
+			fprintf(out, "\tmov\t");
+			writeOperand(out, stmt->loadArr.dest, varSlots, false);
+			fprintf(out, ", %s\n", regStr);
+		} else if (stmt->kind == Stmt_StoreArray) {
+			// If the value is a literal:
+			// Don't use intermediate register.
+			// If the index is a literal:
+			// mov dword ptr [rsp + arrOffset + 4 * index], 1234
+			// If the index is a variable:
+			// movxsd rcx, dword ptr [rsp + indexOffset]
+			// mov dword ptr [rsp + arrOffset + 4 * rcx], 1234
+			SizeAndOffset arrOff = getRspOffsetAndSizeForVar(varSlots, stmt->storeArr.base);
+			if (stmt->storeArr.value.kind == Operand_IntLiteral) {
+				assert(stmt->size == 4); // Because int literals take 4 bytes.
+				if (stmt->storeArr.index.kind == Operand_IntLiteral) {
+					fprintf(out, "\tmov\tdword ptr [rsp + %u + %u * %u], %u\n",
+						arrOff.offset, stmt->size, stmt->storeArr.index.intValue, stmt->storeArr.value.intValue);
+				} else {
+					SizeAndOffset indexOff = getRspOffsetAndSizeForVar(varSlots, stmt->storeArr.index);
+					fprintf(out, "\tmovsxd\trcx, ");
+					writeOperand(out, stmt->storeArr.index, varSlots, true);
+					fprintf(out, "\tmov\tdword ptr [rsp + %u + %u * rcx], %u\n",
+						arrOff.offset, stmt->size, stmt->storeArr.value.intValue);
+				}
+			} else {
+				// The value is not a literal.
+				// We should use intermediate register.
+				// If the index is a literal.
+				// mov eax, dword ptr [rsp + valueOffset]
+				// mov dword ptr [rsp + arrOffset + 4 * index, eax
+				// If the index is not a literal
+				// movxsd rcx, dword ptr [rsp + indexOffset]
+				// mov eax, dword ptr [rsp + valueOffset]
+				// mov dword ptr [rsp + arrOffset + 4 * rcx], eax
+				const char* raxStr = getRegString(lowerRegSizeIfNeeded(stmt->size, Reg_Rax));
+				const char* word = getWordStringFromSize(stmt->size);
+				if (stmt->storeArr.index.kind == Operand_IntLiteral) {
+					fprintf(out, "\tmov\t%s, ", raxStr);
+					writeOperand(out, stmt->storeArr.value, varSlots, true);
+					fprintf(out, "\tmov\t%s ptr [rsp + %u + %u * %u], %s\n",
+						word, arrOff.offset, stmt->size, stmt->storeArr.index.intValue, raxStr);
+				} else {
+					SizeAndOffset indexOff = getRspOffsetAndSizeForVar(varSlots, stmt->storeArr.index);
+					fprintf(out, "\tmovsxd\trcx, ");
+					writeOperand(out, stmt->storeArr.index, varSlots, true);
+					fprintf(out, "\tmov\t%s, ", raxStr);
+					writeOperand(out, stmt->storeArr.value, varSlots, true);
+					fprintf(out, "\tmov\t%s ptr [rsp + %u + %u * rcx], %s\n",
+						word, arrOff.offset, stmt->size, raxStr);
+				}
 			}
 		} else if (stmt->kind == Stmt_Return) {
 			const char* regStr = getRegString(lowerRegSizeIfNeeded(stmt->size, Reg_Rax));
@@ -2026,7 +2196,7 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 									fprintf(out, "\tmov\t%s, ", regStr);
 									writeOperand(out, arg->arg, varSlots, true);
 									fprintf(out, "\tmov\t%s ptr [rsp + %d], %s\n", 
-										(sizeOff.size == 8 ? "qword" : "dword"), slotIndex * 8, regStr);
+										getWordStringFromSize(sizeOff.size), slotIndex * 8, regStr);
 								} else {
 									fprintf(out, "\tmov\tdword ptr [rsp + %d], ", slotIndex * 8);
 									writeOperand(out, arg->arg, varSlots, true);
@@ -2204,7 +2374,7 @@ void writeAssignmentDebug(Arena* arena, FILE* out, FuncDef* func, Stmt* stmt) {
 			opString = stringLit("&");
 			printSecond = false;
 			break;
-		case Operator_Load:
+		case Operator_LoadPointer:
 			opString = stringLit("*");
 			printSecond = false;
 			break;
@@ -2313,11 +2483,34 @@ void writeStmtsDebug(Arena* arena, SingleList<FuncDef> funcDefs, String filePath
 					}
 					break;
 				}
-				case Stmt_Store: {
+				case Stmt_StorePointer: {
 					fprintf(out, "store ");
-					writeOperandDebug(arena, out, stmt->store.dest);
+					writeOperandDebug(arena, out, stmt->storePtr.dest);
 					fprintf(out, " = ");
-					writeOperandDebug(arena, out, stmt->store.value);
+					writeOperandDebug(arena, out, stmt->storePtr.value);
+					writeSizeDebug(out, stmt);
+					fprintf(out, "\n");
+					break;
+				}
+				case Stmt_LoadArray: {
+					fprintf(out, "load ");
+					writeOperandDebug(arena, out, stmt->loadArr.dest);
+					fprintf(out, " = ");
+					writeOperandDebug(arena, out, stmt->loadArr.base);
+					fprintf(out, " [");
+					writeOperandDebug(arena, out, stmt->loadArr.index);
+					fprintf(out, "]");
+					writeSizeDebug(out, stmt);
+					fprintf(out, "\n");
+					break;
+				}
+				case Stmt_StoreArray: {
+					fprintf(out, "store ");
+					writeOperandDebug(arena, out, stmt->storeArr.base);
+					fprintf(out, " [");
+					writeOperandDebug(arena, out, stmt->storeArr.index);
+					fprintf(out, "] = ");
+					writeOperandDebug(arena, out, stmt->storeArr.value);
 					writeSizeDebug(out, stmt);
 					fprintf(out, "\n");
 					break;
