@@ -2043,9 +2043,19 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 	for (Stmt* stmt = func->body.stmts.first; stmt != NULL; stmt = stmt->next) {
 		if (stmt->kind == Stmt_Assignment) {
 			if (stmt->assign.op == Operator_Assignment) {
-				if (isVarOperand(stmt->assign.dest) && isVarOperand(stmt->assign.operands[0])) {
-					writeInstruction2Operands(out, varSlots, "mov", Reg_Eax, stmt->assign.operands[0]);
-					writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
+				if (isVarOperand(stmt->assign.operands[0])) {
+					KeyValuePair* pair = hashmapSearch(&varSlots.varsMap, stmt->assign.operands[0].varName);
+					assert(pair != 0);
+					VarSlot* rightSlot = (VarSlot*)pair->value;
+					u32 offset = getRspOffsetForVar(varSlots, rightSlot);
+					if (rightSlot->type->kind == Type_Array) {
+						fprintf(out, "\tlea\t%s, qword ptr [rsp + %u]\n", getRegString(Reg_Rax), offset);
+						writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Rax);
+					} else {
+						Reg reg = lowerRegSizeIfNeeded(stmt->size, Reg_Rax);
+						writeInstruction2Operands(out, varSlots, "mov", reg, stmt->assign.operands[0]);
+						writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, reg);
+					}
 				} else {
 					writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, stmt->assign.operands[0]);
 				}
