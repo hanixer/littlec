@@ -176,6 +176,7 @@ struct Type {
 		struct {
 			Type* element;
 			u32 size;
+			bool sizeKnown;
 		} array;
 	};
 };
@@ -434,6 +435,20 @@ Stmt* createAssignConstantToReg(VisitData* data, Reg reg, int constant) {
 	};
 	mov->size = 4;
 	return mov;
+}
+
+Stmt* createStoreArray(VisitData* data, Operand base, Operand index, Operand value) {
+	Stmt* stmt = arenaPushStruct(data->arena, Stmt);
+	stmt->kind = Stmt_StoreArray;
+	stmt->storeArr.base = base;
+	stmt->storeArr.index = index;
+	stmt->storeArr.value = value;
+	if (value.kind == Operand_IntLiteral) {
+		stmt->size = 4;
+	} else {
+		stmt->size = getSizeFromType(getOperandType(data, value));
+	}
+	return stmt;
 }
 
 bool isComparisonOp(Operator op) {
@@ -1244,9 +1259,17 @@ void visitStmt(VisitData* data, TSNode node) {
 			} else if (symbol == sym_array_declarator) {
 				TSNode sizeNode = ts_node_child_by_field_id(child, field_size);
 				child = ts_node_child_by_field_id(child, field_declarator);
-				assert(!ts_node_is_null(sizeNode));
-				i32 size = parseIntLiteral(data, sizeNode);
-				type = createArrayType(data, type, size);
+				Type* arrayType = arenaPushStruct(data->arena, Type);
+				arrayType->kind = Type_Array;
+				arrayType->array.element = type;
+				if (!ts_node_is_null(sizeNode)) {
+					i32 size = parseIntLiteral(data, sizeNode);
+					arrayType->array.size = size;
+					arrayType->array.sizeKnown = true;
+				} else {
+					arrayType->array.sizeKnown = false;
+				}
+				type = arrayType;
 			} else {
 				fprintf(stderr, "Unhandled declarator case, symbol %d\n", symbol);
 				assert(false);
@@ -1259,7 +1282,33 @@ void visitStmt(VisitData* data, TSNode node) {
 				.kind = Operand_Variable,
 				.varName = name,
 			};
-			visitExpr(data, initNode, &dest);
+			if (ts_node_symbol(initNode) == sym_initializer_list) {
+				assert(type != 0);
+				if (type->kind == Type_Array) {
+					u32 initElementCount = 0;
+					for (u32 childIndex = 0; childIndex < ts_node_named_child_count(initNode); childIndex++) {
+						if (type->array.sizeKnown && childIndex >= type->array.size) {
+							break;
+						}
+						TSNode initChild = ts_node_named_child(initNode, childIndex);
+						Operand value = visitExpr(data, initChild);
+						Stmt* stmt = createStoreArray(data, dest, createIntLiteral(initElementCount), value);
+						addStmt(data, stmt);
+						initElementCount++;
+					}
+					if (type->array.sizeKnown && initElementCount < type->array.size) {
+						for (u32 remainingIndex = initElementCount; remainingIndex < type->array.size; remainingIndex++) {
+							Stmt* stmt = createStoreArray(data, dest, createIntLiteral(remainingIndex), createIntLiteral(0));
+							addStmt(data, stmt);
+						}
+					} else if (!type->array.sizeKnown) {
+						type->array.sizeKnown = true;
+						type->array.size = initElementCount;
+					}
+				}
+			} else {
+				visitExpr(data, initNode, &dest);
+			}
 		}
 	} else if (symbol == sym_if_statement) {
 		TSNode condNode = ts_node_child_by_field_id(node, field_condition);
@@ -1949,7 +1998,7 @@ void passRegArgument(FILE* out, VarSlots varSlots, Reg reg, CallArg* arg) {
 			u32 offset = getRspOffsetForVar(varSlots, slot);
 			if (slot->type->kind == Type_Array) {
 				fprintf(out, "\tlea\t%s, qword ptr [rsp + %u]\n",
-					getRegString(reg), offset);
+	getRegString(reg), offset);
 			} else {
 				u32 argSize = slot->size;
 				reg = lowerRegSizeIfNeeded(argSize, reg);

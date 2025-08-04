@@ -21,11 +21,11 @@ Next constructs:
 ## Arrays
 
 What do we need to add?
-* Array type: element type and size.
-* Array access expression: a[ind]
-* Conversion from array to pointer.
+* VVV Array type: element type and size.
+* VVV Array access expression: a[ind]
+* VVV Conversion from array to pointer.
+* VVV Different array initialization syntaxis.
 * Support array types in functions.
-* Different array initialization syntaxis.
 
 Where should I start?
 Let's start from parsing array type and propagating it to the IR.
