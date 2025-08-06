@@ -2175,9 +2175,10 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 				} else {
 					// x86 does not allow memory to memory operation,
 					// we need to pass it through intermediary register.
-					fprintf(out, "\tmov\teax, ");
+					const char* regStr = getRegString(lowerRegSizeIfNeeded(stmt->size, Reg_Rax));
+					fprintf(out, "\tmov\t%s, ", regStr);
 					writeOperand(out, stmt->assign.operands[0], varSlots, true);
-					fprintf(out, "\t%s\teax, ", opString);
+					fprintf(out, "\t%s\t%s, ", opString, regStr);
 					writeOperand(out, stmt->assign.operands[1], varSlots, true);
 					writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
 				}
