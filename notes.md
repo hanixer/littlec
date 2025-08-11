@@ -27,14 +27,59 @@ What do we need to add?
 * VVV Different array initialization syntaxis.
 * Support array types in functions.
 
-Where should I start?
-Let's start from parsing array type and propagating it to the IR.
+### Pointer arithmetic with arrays
 
-How do I represent array access in IR?
-The result of array access is a pointer.
-We need a base pointer, index, and element size.
-LLVM also add the array size if it is known, but I won't add that. I don't plan to add bounds checks.
-So this is going to be a Stmt with destination.
+We need to add type (auto) conversion to support this case: `p + i` 
+where p is pointers and i is an 32 bit integer variable.
+Clang stores the converted value in a register,
+but I think it would be easier to store it on the stack.
+
+```
+movsxd rax, dword ptr [rsp + iOffset]
+mov qword ptr [rsp + tempOffset], rax
+mov rax, qword ptr [rsp + pOffset]
+add rax, qword ptr [rsp + tempOffset]
+```
+
+I introduced ConvertType stmt. It has target and destination type.
+But that does not quite work. I convert int (32) type to the pointer type.
+Actually, this should be int 32 to int 64 conversion.
+Instead of using types we can try to use a different data.
+For example, we can use "signess" (signed/unsigned) and type size.
+But this won't work for other types, like floats, int -> pointer conversions.
+
+It looks like at this point we should add other int types, at least int64.
+
+Problem: when we increment pointer we should change it like this: elementSize * number, not just number.
+
+```
+movsxd rax, dword ptr [rsp + iOffset]
+mov qword ptr [rsp + tempOffset], rax
+lea rax, qword ptr [rsp + pOffset + pointeeSize * rax]
+mov rax, qword ptr [rsp + pOffset]
+add rax, qword ptr [rsp + tempOffset]
+```
+
+I will not use type conversion in the case of `p + i` operation. I will convert this 
+during assembly writing phase by using movsxd, as with most array operations.
+
+```
+movsxd rax, dword ptr [rsp + iOffset]
+mov rcx, qword ptr [rsp + pOffset]
+lea rax, qword ptr [rcx + rax * 4]
+mov qword ptr [rsp + qOffset], rax
+```
+
+Suppose, I have two stmts:
+
+$t = convert i
+q = p + $t
+
+How can I avoid using stack for $t variable and just move it to the register?
+
+We need to consider both stmts at the same time. If this is a temporary var,
+it will used only in one stmt.
+
 
 ### Different store operations
 
@@ -109,6 +154,18 @@ For now, we use rax as an intermediate storage for general computation.
 rcx as intermediate for store operation via pointer.
 Can we take another register for array operation?
 Can we re-use rcx for this purpose?
+
+### Array beginning
+
+Where should I start?
+Let's start from parsing array type and propagating it to the IR.
+
+How do I represent array access in IR?
+The result of array access is a pointer.
+We need a base pointer, index, and element size.
+LLVM also add the array size if it is known, but I won't add that. I don't plan to add bounds checks.
+So this is going to be a Stmt with destination.
+
 
 ## Basic pointers work.
 Next I need to figure out how to do operations with different sizes more logically.

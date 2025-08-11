@@ -38,6 +38,8 @@ Arena createArena(u64 size) {
 	return result;
 }
 
+void createScratchArena(u64 size);
+
 #define arenaPushArray(arena, T, count) (T*)arenaPushZero_(arena, sizeof(T) * (count), 8)
 #define arenaPushStruct(arena, T) (T*)arenaPushZero_(arena, sizeof(T), 8)
 
@@ -73,6 +75,10 @@ TemproraryMemory beginTemporaryMemory(Arena* arena) {
 void endTemporaryMemory(TemproraryMemory temp) {
 	temp.arena->offset = temp.saved;
 }
+
+TemproraryMemory beginScratchArena();
+
+#define endScratchArena(temp) endTemporaryMemory(temp)
 
 void copyString(const char* source, char* destination, u64 count) {
 	for (u64 i = 0; i < count; i++) {

@@ -15,6 +15,7 @@
 
 #include "strings.cpp"
 #include "hashmap.cpp"
+#include "memory.cpp"
 
 // Move some of them to some common file common.h sometime.
 #define arrayCount(a) (sizeof(a)/sizeof((a)[0]))
@@ -68,6 +69,7 @@ enum StmtKind {
 	Stmt_StorePointer,
 	Stmt_LoadArray,
 	Stmt_StoreArray,
+	Stmt_ConvertType,
 };
 
 enum Operator {
@@ -94,6 +96,8 @@ struct CallArg {
 	Operand arg;
 	CallArg* next;
 };
+
+struct Type;
 
 struct Stmt {
 	StmtKind kind;
@@ -136,6 +140,12 @@ struct Stmt {
 			Operand index;
 			Operand value;
 		} storeArr;
+		struct {
+			Operand dest;
+			Operand source;
+			Type* destType;
+			Type* sourceType;
+		} convert;
 	};
 	Stmt* next;
 };
@@ -163,6 +173,7 @@ struct FuncBody {
 
 enum TypeKind {
 	Type_Int,
+	Type_Int64,
 	Type_Pointer,
 	Type_Array
 };
@@ -253,9 +264,19 @@ void inline popLoopLabels(VisitData* data) {
 	data->loopLabels.free = node;
 }
 
-Type* createIntType(VisitData* data) {
-	Type* result = arenaPushStruct(data->arena, Type);
+Type* createIntType(Arena* arena) {
+	Type* result = arenaPushStruct(arena, Type);
 	result->kind = Type_Int;
+	return result;
+}
+
+Type* createIntType(VisitData* data) {
+	return createIntType(data->arena);
+}
+
+Type* createInt64Type(VisitData* data) {
+	Type* result = arenaPushStruct(data->arena, Type);
+	result->kind = Type_Int64;
 	return result;
 }
 
@@ -287,15 +308,15 @@ void addVarType(VisitData* data, String varName, Type* type) {
 	addVarType(data->arena, data->currFunc, varName, type);
 }
 
-Type* getOperandType(VisitData* data, Operand expr) {
+Type* getOperandType(Arena* arena, FuncDef* func, Operand expr) {
 	Type* result = 0;
 	if (expr.kind == Operand_Variable || expr.kind == Operand_TemporaryVar) {
-		KeyValuePair* pair = hashmapSearch(&data->currFunc->varTypeMap, expr.varName);
+		KeyValuePair* pair = hashmapSearch(&func->varTypeMap, expr.varName);
 		if (pair != 0) {
 			result = (Type*)pair->value;
 		}
 	} else if (expr.kind == Operand_IntLiteral) {
-		result = createIntType(data);
+		result = createIntType(arena);
 	} else {
 		fprintf(stderr, "Cannot get type for operand\n");
 		assert(false);
@@ -303,11 +324,20 @@ Type* getOperandType(VisitData* data, Operand expr) {
 	return result;
 }
 
+Type* getOperandType(VisitData* data, Operand expr) {
+	return getOperandType(data->arena, data->currFunc, expr);
+}
+
 u32 getSizeFromType(Type* type) {
 	u32 size;
 	if (type->kind == Type_Int) {
 		size = 4;
+	} else if (type->kind == Type_Int64) {
+		size = 8;
+	} else if (type->kind == Type_Pointer) {
+		size = 8;
 	} else {
+		assert(false);
 		size = 8;
 	}
 	return size;
@@ -524,6 +554,16 @@ Stmt* createSimpleAssign(VisitData* data, Operand left, Operand right) {
 	stmt->assign.dest = left;
 	stmt->assign.operands[0] = right;
 	stmt->size = getSizeFromType(getOperandType(data, left));
+	return stmt;
+}
+
+Stmt* createConvertStmt(VisitData* data, Operand dest, Operand source, Type* destType, Type* sourceType) {
+	Stmt* stmt = arenaPushStruct(data->arena, Stmt);
+	stmt->kind = Stmt_ConvertType;
+	stmt->convert.dest = dest;
+	stmt->convert.source = source;
+	stmt->convert.destType = destType;
+	stmt->convert.sourceType = sourceType;
 	return stmt;
 }
 
@@ -887,29 +927,29 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 			// Binary operation.
 			Operand left = visitExpr(data, ts_node_child(node, 0));
 			Operand right = visitExpr(data, ts_node_child(node, 2));
+			Type* leftType = getOperandType(data, left);
+			Type* rightType = getOperandType(data, right);
+			Type* resultType = 0;
+			if (leftType == 0 || rightType == 0) {
+				fprintf(stderr, "Cannot get type for left or right sub expression\n");
+				printTypeMap(data->arena, data->currFunc);
+				assert(false);
+			} else if (leftType->kind == Type_Int && rightType->kind == Type_Int) {
+				resultType = leftType;
+			} else if (leftType->kind == Type_Int && rightType->kind == Type_Pointer) {
+				resultType = rightType;
+			} else if (leftType->kind == Type_Pointer && rightType->kind == Type_Int) {
+				resultType = leftType;
+			} else if (leftType->kind == Type_Pointer && rightType->kind == Type_Pointer && op == Operator_Minus) {
+				resultType = leftType;
+			} else {
+				fprintf(stderr, "Wrong types for binary operations: left %d, right %d, op %d\n", leftType->kind, rightType->kind, op);
+			}
 			Operand dest;
 			if (resultVar != 0) {
 				dest = *resultVar;
 			} else {
 				dest = nextTemporaryVar(data);
-				Type* leftType = getOperandType(data, left);
-				Type* rightType = getOperandType(data, right);
-				Type* resultType = 0;
-				if (leftType == 0 || rightType == 0) {
-					fprintf(stderr, "Cannot get type for left or right sub expression\n");
-					printTypeMap(data->arena, data->currFunc);
-					assert(false);
-				} else if (leftType->kind == Type_Int && rightType->kind == Type_Int) {
-					resultType = leftType;
-				} else if (leftType->kind == Type_Int && rightType->kind == Type_Pointer) {
-					resultType = rightType;
-				} else if (leftType->kind == Type_Pointer && rightType->kind == Type_Int) {
-					resultType = leftType;
-				} else if (leftType->kind == Type_Pointer && rightType->kind == Type_Pointer && op == Operator_Minus) {
-					resultType = leftType;
-				} else {
-					fprintf(stderr, "Wrong types for binary operations: left %d, right %d, op %d\n", leftType->kind, rightType->kind, op);
-				}
 				addVarType(data, dest.varName, resultType);
 			}
 			Stmt* stmt = createAssignBinOp(data, op, dest, left, right);
@@ -1610,6 +1650,21 @@ bool equal(Operand operand1, Operand operand2) {
 	return false;
 }
 
+void dumpVarsMap(VarSlots varSlots) {
+	TemproraryMemory temp = beginScratchArena();
+	Hashmap* map = &varSlots.varsMap;
+	for (u64 i = 0; i < map->cap; i++) {
+		HashmapBucket* bucket = map->buckets + i;
+		for (HashmapNode* node = bucket->first; node != 0; node = node->next) {
+			String key = node->pair.key;
+			VarSlot* slot = (VarSlot*)node->pair.value;
+			char* str = stringToCString(temp.arena, key);
+			printf("Variable: %s\n", str);
+		}
+	}
+	endScratchArena(temp);
+}
+
 struct SizeAlignment {
 	u32 size;
 	u32 alignment;
@@ -1620,11 +1675,15 @@ SizeAlignment getSizeAndAlignmentForType(Type* type) {
 	if (type->kind == Type_Int) {
 		sizeAlign.size = 4;
 		sizeAlign.alignment = 4;
+	} else if (type->kind == Type_Int64) {
+		sizeAlign.size = 8;
+		sizeAlign.alignment = 8;
 	} else if (type->kind == Type_Array) {
 		SizeAlignment elementSizeAlign = getSizeAndAlignmentForType(type->array.element);
 		sizeAlign.size = elementSizeAlign.size * type->array.size;
 		sizeAlign.alignment = elementSizeAlign.alignment;
 	} else {
+		assert(type->kind == Type_Pointer);
 		sizeAlign.size = 8;
 		sizeAlign.alignment = 8;
 	}
@@ -1675,6 +1734,9 @@ Operand* tryGetAssignedOperand(Stmt* stmt) {
 	case Stmt_LoadArray:
 		result = &stmt->loadArr.dest;
 		break;
+	case Stmt_ConvertType:
+		result = &stmt->convert.dest;
+		break;
 	default:
 		result = 0;
 		break;
@@ -1689,9 +1751,7 @@ VarSlots assignVarsToSlots(Arena* arena, FuncDef* func) {
 	u32 index = 0;
 	u32 paramsCount = 0;
 	// We add only the first four parameters to the stack, others should be already there.
-	for (Param* param = func->signature.params.first; 
-		 param != NULL; 
-		 param = param->next) {
+	for (Param* param = func->signature.params.first; param != NULL; param = param->next) {
 		Operand operand = {
 			.kind = Operand_Variable,
 			.varName = param->name,
@@ -1718,13 +1778,15 @@ VarSlots assignVarsToSlots(Arena* arena, FuncDef* func) {
 }
 
 void printVar(Operand var) {
-	// TODO: update it.
-	if (var.kind == Operand_Variable) {
-		//printf("Named variable: %s\n", var.varName);
-	} else if (var.kind == Operand_TemporaryVar) {
-		//printf("Temp variable: %s\n", var.varName);
+	TemproraryMemory temp = beginScratchArena();
+	if (isVarOperand(var)) {
+		TemproraryMemory temp = beginScratchArena();
+		char* varName = stringToCString(temp.arena, var.varName);
+		const char* type = (var.kind == Operand_Variable) ? "Named" : "Temp";
+		printf("%s variable: %s\n", type, varName);
+		endScratchArena(temp);
 	} else {
-		//printf("Not a variable\n");
+		printf("Not a variable\n");
 	}
 }
 
@@ -1775,6 +1837,7 @@ SizeAndOffset getRspOffsetAndSizeForVar(VarSlots varSlots, Operand var, bool arr
 		printf("Failed to find a variable:\n");
 		printVar(var);
 		printf("List:\n");
+		dumpVarsMap(varSlots);
 		printf("==========================\n");
 		assert(false); // Var has not been found
 	}
@@ -1798,6 +1861,8 @@ u32 getRspOffsetForVar(VarSlots varSlots, Operand var, bool arrayAsPointer) {
 		printf("==========================\n");
 		printf("Failed to find a variable:\n");
 		printVar(var);
+		printf("List:\n");
+		dumpVarsMap(varSlots);
 		printf("==========================\n");
 		assert(false); // Var has not been found
 	}
@@ -1866,23 +1931,14 @@ void writeOperand(FILE* out, Operand operand, VarSlots varSlots, bool newLine) {
 				fprintf(stderr, "Unhandled size for variable: %u\n", slot->size);
 				assert(false);
 			}
-			u32 offset;
-			if (slot->kind == VarSlot_StackParam) {
-				// byteInFrame gives the offset to the return address.
-				// 5 = (1 for return address) + (4 for register parameter slots)
-				offset = varSlots.bytesInFrame + (slot->index + 5) * 8;
-			} else {
-				offset = varSlots.bytesInFrame - slot->offset;
-			}
+			u32 offset = getRspOffsetForVar(varSlots, slot);
 			fprintf(out, " ptr [rsp + %u]", offset);
 		} else {
 			printf("==========================\n");
 			printf("Failed to find a variable:\n");
 			printVar(operand);
 			printf("List:\n");
-			//for (VarSlot* slot = varSlots.vars.first; slot != NULL; slot = slot->next) {
-				//printVar(slot->var);
-			//}
+			dumpVarsMap(varSlots);
 			printf("==========================\n");
 			assert(false); // Var has not been found
 		}
@@ -2167,20 +2223,38 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 				} else {
 					opString = "add";
 				}
+				Type* leftType = getOperandType(arena, func, stmt->assign.operands[0]);
+				Type* rightType = getOperandType(arena, func, stmt->assign.operands[1]);
+				assert(leftType != 0 && rightType != 0);
 				if ((stmt->assign.op == Operator_Plus || stmt->assign.op == Operator_Minus) &&
+					(leftType->kind == Type_Pointer && rightType->kind == Type_Int)) {
+					// If one of the operands is a pointer and other one is an integer,
+					// then multiply integer by the pointee size.
+					if (isVarOperand(stmt->assign.operands[1])) {
+						writeInstruction2Operands(out, varSlots, "movsxd", Reg_Rcx, stmt->assign.operands[1]);
+					} else {
+						writeInstruction2Operands(out, varSlots, "mov", Reg_Rcx, stmt->assign.operands[1]);
+					}
+					writeInstruction2Operands(out, varSlots, "mov", Reg_Rax, stmt->assign.operands[0]);
+					u32 pointeeSize = getSizeFromType(leftType->pointer.pointee);
+					fprintf(out, "\tlea\trax, qword ptr [rax + rcx * %u]\n", pointeeSize);
+					writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Rax);
+				} else if ((stmt->assign.op == Operator_Plus || stmt->assign.op == Operator_Minus) &&
 					stmt->assign.operands[1].kind == Operand_IntLiteral &&
 					equal(stmt->assign.dest, stmt->assign.operands[0])) {
 					// Optimize the case where we change a variable by a constant.
 					writeInstruction2Operands(out, varSlots, opString, stmt->assign.dest, stmt->assign.operands[1]);
 				} else {
+					assert(leftType->kind != Type_Pointer && rightType->kind != Type_Pointer); // Other pointer operations to be implemented.
 					// x86 does not allow memory to memory operation,
 					// we need to pass it through intermediary register.
-					const char* regStr = getRegString(lowerRegSizeIfNeeded(stmt->size, Reg_Rax));
+					Reg reg = lowerRegSizeIfNeeded(stmt->size, Reg_Rax);
+					const char* regStr = getRegString(reg);
 					fprintf(out, "\tmov\t%s, ", regStr);
 					writeOperand(out, stmt->assign.operands[0], varSlots, true);
 					fprintf(out, "\t%s\t%s, ", opString, regStr);
 					writeOperand(out, stmt->assign.operands[1], varSlots, true);
-					writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
+					writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, reg);
 				}
 			}
 		} else if (stmt->kind == Stmt_StorePointer) {
@@ -2347,6 +2421,17 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 					}
 				}
 			}
+		} else if (stmt->kind == Stmt_ConvertType) {
+			// This is a temporary implementation and might not work correctly.
+			if (stmt->convert.destType->kind == Type_Int64 && stmt->convert.sourceType->kind == Type_Int) {
+				fprintf(out, "\tmovsxd\trax, ");
+				writeOperand(out, stmt->convert.source, varSlots, true);
+				fprintf(out, "\tmov\t");
+				writeOperand(out, stmt->convert.dest, varSlots, false);
+				fprintf(out, ", rax\n");
+			} else {
+				assert(false);
+			}
 		} else if (stmt->kind == Stmt_Return) {
 			const char* regStr = getRegString(lowerRegSizeIfNeeded(stmt->size, Reg_Rax));
 			fprintf(out, "\tmov\t%s, ", regStr);
@@ -2458,12 +2543,12 @@ void writeOperandDebug(Arena* arena, FILE* out, Operand operand) {
 	}
 }
 
-void writeTypeDebug(FILE* out, Type* type) {
+void writeTypeDebug(FILE* out, Type* type, bool newLine) {
 	//fprintf(out, "\n");
 	//return;
 	fprintf(out, "\t\t# ");
 	if (type == 0) {
-		fprintf(out, "<undefined type>\n");
+		fprintf(out, "<undefined type>");
 	} else {
 		while (type != 0) {
 			if (type->kind == Type_Pointer) {
@@ -2473,13 +2558,19 @@ void writeTypeDebug(FILE* out, Type* type) {
 				fprintf(out, "[%u]", type->array.size);
 				type = type->array.element;
 			} else if (type->kind == Type_Int) {
-				fprintf(out, "int\n");
+				fprintf(out, "int");
+				break;
+			} else if (type->kind == Type_Int64) {
+				fprintf(out, "int64");
 				break;
 			} else {
-				fprintf(out, "<undefined type 2>\n");
+				fprintf(out, "<undefined type 2>");
 				break;
 			}
 		}
+	}
+	if (newLine) {
+		fprintf(out, "\n");
 	}
 }
 
@@ -2577,9 +2668,9 @@ void writeAssignmentDebug(Arena* arena, FILE* out, FuncDef* func, Stmt* stmt) {
 		KeyValuePair* pair = hashmapSearch(&func->varTypeMap, dest.varName);
 		if (pair != 0) {
 			Type* type = (Type*)pair->value;
-			writeTypeDebug(out, type);
+			writeTypeDebug(out, type, true);
 		} else {
-			writeTypeDebug(out, 0);
+			writeTypeDebug(out, 0, true);
 		}
 	} else {
 		fprintf(out, "\n");
@@ -2601,7 +2692,7 @@ void writeStmtsDebug(Arena* arena, SingleList<FuncDef> funcDefs, String filePath
 			String varName = stringCopy(arena, var->name);
 			fprintf(out, "var %s", varName.data);
 			KeyValuePair* pair = hashmapSearch(&func->varTypeMap, varName);
-			writeTypeDebug(out, (pair == 0 ? 0 : (Type*)pair->value));
+			writeTypeDebug(out, (pair == 0 ? 0 : (Type*)pair->value), true);
 		}
 		for (Stmt* stmt = func->body.stmts.first; stmt != 0; stmt = stmt->next) {
 			switch (stmt->kind) {
@@ -2664,7 +2755,7 @@ void writeStmtsDebug(Arena* arena, SingleList<FuncDef> funcDefs, String filePath
 					writeSizeDebug(out, stmt);
 					if (stmt->call.dest.kind == Operand_TemporaryVar) {
 						KeyValuePair* pair = hashmapSearch(&func->varTypeMap, stmt->call.dest.varName);
-						writeTypeDebug(out, (pair == 0 ? 0 : (Type*)pair->value));
+						writeTypeDebug(out, (pair == 0 ? 0 : (Type*)pair->value), true);
 					} else {
 						fprintf(out, "\n");
 					}
@@ -2702,6 +2793,18 @@ void writeStmtsDebug(Arena* arena, SingleList<FuncDef> funcDefs, String filePath
 					fprintf(out, "\n");
 					break;
 				}
+				case Stmt_ConvertType: {
+					fprintf(out, "convert ");
+					writeOperandDebug(arena, out, stmt->convert.dest);
+					fprintf(out, " = ");
+					writeOperandDebug(arena, out, stmt->convert.source);
+					fprintf(out, " :: ");
+					writeTypeDebug(out, stmt->convert.destType, false);
+					fprintf(out, " <- ");
+					writeTypeDebug(out, stmt->convert.sourceType, false);
+					fprintf(out,  "\n");
+					break;
+				}
 			}
 		}
 		fprintf(out, "\n");
@@ -2711,6 +2814,7 @@ void writeStmtsDebug(Arena* arena, SingleList<FuncDef> funcDefs, String filePath
 }
 
 int main(int argc, char** argv) {
+	createScratchArena(1 * 1024 * 1024);
 	Arena arena = createArena(1 * 1024 * 1024);
 
 	// Parse command line arguments.
