@@ -1,11 +1,20 @@
 Next constructs:
+* VVV Literals
+* VVV Arithmetic operations
+* VVV AND/OR operations (short-circuit)
+* VVV Comparison operations
+* VVV Increment/Decrement operations
+* VVV Assignment
+* VVV Comma
 * VVV Return
+* VVV Equality
 * VVV While loop
 * VVV Break
 * VVV Continue
 * VVV Do while loop
 * VVV For loop
 * VVV Ternary operator
+* VVV Local variables
 * VVV Function declaration and call
 * VVV Pointers
     * Pointer arithmetic
@@ -17,6 +26,15 @@ Next constructs:
 * Global variables
 * Type conversions
 * Local variables with the same name in different scopes.
+* sizeof
+* Floating-point computations
+
+## Pointer arithmetic
+
+* `p + i`
+* `p - i`
+* `ar + i`
+* `p1 - p2` ???
 
 ## Arrays
 
@@ -85,7 +103,7 @@ it will used only in one stmt.
 
 Things that can be done today???
 
-There cna be many different things on the left side of assignment:
+There can be many different things on the left side of assignment:
 * Local/global variables
 * Pointer dereferences
 * Array element access
@@ -261,4 +279,22 @@ For test suite, we can use powershell, python, or C.
 
 For now, we cannnnot specify source file, assembly output, and executable output paths in our compiler. We should add this in order to run tests.
 
+## External test suits
 
+https://github.com/c-testsuite/c-testsuite/tree/master
+
+GCC Torture Tests
+
+## Sample programs to compile
+
+* N-body simulation.
+* Mandelbrot set.
+* Fast Fourier transform.
+* Simple ray tracer.
+* Rosetta code.
+
+Real-world:
+
+* SQLite
+* The GNU Core Utilities 
+* 

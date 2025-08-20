@@ -942,8 +942,11 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 				resultType = leftType;
 			} else if (leftType->kind == Type_Pointer && rightType->kind == Type_Pointer && op == Operator_Minus) {
 				resultType = leftType;
+			} else if (leftType->kind == Type_Array && rightType->kind == Type_Int) {
+				resultType = createPointerType(data, leftType->array.element);
 			} else {
 				fprintf(stderr, "Wrong types for binary operations: left %d, right %d, op %d\n", leftType->kind, rightType->kind, op);
+				assert(false);
 			}
 			Operand dest;
 			if (resultVar != 0) {
@@ -2226,20 +2229,29 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 				Type* leftType = getOperandType(arena, func, stmt->assign.operands[0]);
 				Type* rightType = getOperandType(arena, func, stmt->assign.operands[1]);
 				assert(leftType != 0 && rightType != 0);
-				if ((stmt->assign.op == Operator_Plus || stmt->assign.op == Operator_Minus) &&
-					(leftType->kind == Type_Pointer && rightType->kind == Type_Int)) {
-					// If one of the operands is a pointer and other one is an integer,
-					// then multiply integer by the pointee size.
+				bool plusOrMinus = (stmt->assign.op == Operator_Plus || stmt->assign.op == Operator_Minus);
+				if (plusOrMinus && ((leftType->kind == Type_Pointer || leftType->kind == Type_Array) && rightType->kind == Type_Int)) {
 					if (isVarOperand(stmt->assign.operands[1])) {
 						writeInstruction2Operands(out, varSlots, "movsxd", Reg_Rcx, stmt->assign.operands[1]);
 					} else {
 						writeInstruction2Operands(out, varSlots, "mov", Reg_Rcx, stmt->assign.operands[1]);
 					}
-					writeInstruction2Operands(out, varSlots, "mov", Reg_Rax, stmt->assign.operands[0]);
-					u32 pointeeSize = getSizeFromType(leftType->pointer.pointee);
-					fprintf(out, "\tlea\trax, qword ptr [rax + rcx * %u]\n", pointeeSize);
+					const char* opStr = (stmt->assign.op == Operator_Plus) ? "add" : "sub";
+					if (leftType->kind == Type_Pointer) {
+						writeInstruction2Operands(out, varSlots, "mov", Reg_Rax, stmt->assign.operands[0]);
+						u32 pointeeSize = getSizeFromType(leftType->pointer.pointee);
+						fprintf(out, "\timul\trcx, rcx, %u\n", pointeeSize);
+						fprintf(out, "\t%s\trax, rcx\n", opStr);
+					} else {
+						assert(leftType->kind == Type_Array);
+						u32 offset = getRspOffsetForVar(varSlots, stmt->assign.operands[0], true);
+						u32 elementSize = getSizeFromType(leftType->array.element);
+						fprintf(out, "\tlea\trax, qword ptr [rsp + %u]\n", offset);
+						fprintf(out, "\timul\trcx, rcx, %u\n", elementSize);
+						fprintf(out, "\t%s\trax, rcx\n", opStr);
+					}
 					writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Rax);
-				} else if ((stmt->assign.op == Operator_Plus || stmt->assign.op == Operator_Minus) &&
+				} else if (plusOrMinus &&
 					stmt->assign.operands[1].kind == Operand_IntLiteral &&
 					equal(stmt->assign.dest, stmt->assign.operands[0])) {
 					// Optimize the case where we change a variable by a constant.
