@@ -940,10 +940,12 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 				resultType = rightType;
 			} else if (leftType->kind == Type_Pointer && rightType->kind == Type_Int) {
 				resultType = leftType;
-			} else if (leftType->kind == Type_Pointer && rightType->kind == Type_Pointer && op == Operator_Minus) {
-				resultType = leftType;
 			} else if (leftType->kind == Type_Array && rightType->kind == Type_Int) {
 				resultType = createPointerType(data, leftType->array.element);
+			} else if (op == Operator_Minus && 
+				leftType->kind == Type_Pointer && 
+				(rightType->kind == Type_Pointer || rightType->kind == Type_Array)) {
+				resultType = createIntType(data);
 			} else {
 				fprintf(stderr, "Wrong types for binary operations: left %d, right %d, op %d\n", leftType->kind, rightType->kind, op);
 				assert(false);
@@ -1974,6 +1976,18 @@ void writeInstruction2Operands(FILE* out, VarSlots varSlots, const char* inst, R
 	writeInstruction2Operands(out, varSlots, inst, operand1, operand2);
 }
 
+void writeInstruction2Operands(FILE* out, VarSlots varSlots, const char* inst, Reg reg1, Reg reg2) {
+	Operand operand1 = {
+		.kind = Operand_Reg,
+		.reg = reg1,
+	};
+	Operand operand2 = {
+		.kind = Operand_Reg,
+		.reg = reg2,
+	};
+	writeInstruction2Operands(out, varSlots, inst, operand1, operand2);
+}
+
 const char* getJumpInstIfPossible(StmtKind kind) {
 	switch (kind) {
 		case Stmt_Jump:
@@ -2251,6 +2265,22 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 						fprintf(out, "\t%s\trax, rcx\n", opStr);
 					}
 					writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Rax);
+				} else if (stmt->assign.op == Operator_Minus &&
+					leftType->kind == Type_Pointer && (rightType->kind == Type_Pointer || rightType->kind == Type_Array)) {
+					// Pointer difference.
+					writeInstruction2Operands(out, varSlots, "mov", Reg_Rax, stmt->assign.operands[0]);
+					if (rightType->kind == Type_Pointer) {
+						writeInstruction2Operands(out, varSlots, "sub", Reg_Rax, stmt->assign.operands[1]);
+					} else {
+						u32 offset = getRspOffsetForVar(varSlots, stmt->assign.operands[1], true);
+						fprintf(out, "\tlea\trcx, qword ptr [rsp + %u]\n", offset);
+						writeInstruction2Operands(out, varSlots, "sub", Reg_Rax, Reg_Rcx);
+					}
+					u32 pointeeSize = getSizeFromType(leftType->pointer.pointee);
+					fprintf(out, "\tcdq\n");
+					fprintf(out, "\tmov\trcx, %u\n", pointeeSize);
+					fprintf(out, "\tidiv\trcx\n");
+					writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
 				} else if (plusOrMinus &&
 					stmt->assign.operands[1].kind == Operand_IntLiteral &&
 					equal(stmt->assign.dest, stmt->assign.operands[0])) {

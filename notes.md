@@ -22,19 +22,22 @@ Next constructs:
     * Multi-dimensional arrays...
 * Add some other primitive types
 * Structs
-* Call external functions
 * Global variables
+* Call external functions
+* Floating-point computations
 * Type conversions
 * Local variables with the same name in different scopes.
 * sizeof
-* Floating-point computations
 
-## Pointer arithmetic
+## Pointer operations
 
 * `p + i`
 * `p - i`
 * `ar + i`
-* `p1 - p2` ???
+* `p1 - p2`
+
+Pointer difference is limited. The first operand can be only a pointer for now (not array), 
+the second one can be both pointer and array.
 
 ## Arrays
 
