@@ -39,6 +39,10 @@ Next constructs:
 Pointer difference is limited. The first operand can be only a pointer for now (not array), 
 the second one can be both pointer and array.
 
+### Address-of operator
+
+I want to implement this form of address-of operator: `&a[i]`.
+
 ## Arrays
 
 What do we need to add?

@@ -69,6 +69,8 @@ enum StmtKind {
 	Stmt_StorePointer,
 	Stmt_LoadArray,
 	Stmt_StoreArray,
+	Stmt_AddressOfVariable,
+	Stmt_AddressOfArray,
 	Stmt_ConvertType,
 };
 
@@ -88,7 +90,6 @@ enum Operator {
 	Operator_GreaterEqual,
 	Operator_Less,
 	Operator_LessEqual,
-	Operator_AddressOf,
 	Operator_LoadPointer,
 };
 
@@ -140,6 +141,15 @@ struct Stmt {
 			Operand index;
 			Operand value;
 		} storeArr;
+		struct {
+			Operand dest;
+			Operand var;
+		} addrVar;
+		struct {
+			Operand dest;
+			Operand base;
+			Operand index;
+		} addrArr;
 		struct {
 			Operand dest;
 			Operand source;
@@ -281,6 +291,7 @@ Type* createInt64Type(VisitData* data) {
 }
 
 Type* createPointerType(VisitData* data, Type* pointee) {
+	assert(pointee != 0);
 	Type* result = arenaPushStruct(data->arena, Type);
 	result->kind = Type_Pointer;
 	result->pointer.pointee = pointee;
@@ -754,6 +765,18 @@ i32 parseIntLiteral(VisitData* data, TSNode node) {
 	return literal;
 }
 
+Type* getArrayOrPointerElementType(Type* type) {
+	Type* result = 0;
+	if (type != 0) {
+		if (type->kind == Type_Array) {
+			result = type->array.element;
+		} else if (type->kind == Type_Pointer) {
+			result = type->pointer.pointee;
+		}
+	}
+	return result;
+}
+
 Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 	TSSymbol nodeSymbol = ts_node_symbol(node);
 	if (nodeSymbol == sym_number_literal) {
@@ -1083,20 +1106,32 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 		TSNode child = ts_node_child(node, 1);
 		if (opSymbol == anon_sym_AMP) {
 			// Address-of.
-			Operand value = visitExpr(data, child);
 			Operand dest;
 			if (resultVar != 0) {
 				dest = *resultVar;
 			} else {
 				dest = nextTemporaryVar(data);
-				addVarType(data, dest.varName, createPointerToIntType(data));
 			}
 			Stmt* stmt = arenaPushStruct(data->arena, Stmt);
-			stmt->kind = Stmt_Assignment;
-			stmt->assign.dest = dest;
-			stmt->assign.op = Operator_AddressOf;
-			stmt->assign.operands[0] = value;
-			stmt->size = 8;
+			Type* type;
+			if (ts_node_symbol(child) == sym_subscript_expression) {
+				TSNode argumentNode = ts_node_child_by_field_id(child, field_argument);
+				TSNode indexNode = ts_node_child_by_field_id(child, field_index);
+				stmt->kind = Stmt_AddressOfArray;
+				stmt->addrArr.dest = dest;
+				stmt->addrArr.base = visitExpr(data, argumentNode);
+				stmt->addrArr.index = visitExpr(data, indexNode);
+				type = getArrayOrPointerElementType(getOperandType(data, stmt->addrArr.base));
+			} else {
+				stmt->kind = Stmt_AddressOfVariable;
+				stmt->addrVar.dest = dest;
+				stmt->addrVar.var = visitExpr(data, child);
+				stmt->size = 8;
+				type = createPointerType(data, getOperandType(data, stmt->addrVar.var));
+			}
+			if (resultVar == 0) {
+				addVarType(data, dest.varName, type);
+			}
 			addStmt(data, stmt);
 			return dest;
 		} else if (opSymbol == anon_sym_STAR) {
@@ -1742,6 +1777,12 @@ Operand* tryGetAssignedOperand(Stmt* stmt) {
 	case Stmt_ConvertType:
 		result = &stmt->convert.dest;
 		break;
+	case Stmt_AddressOfVariable:
+		result = &stmt->addrVar.dest;
+		break;
+	case Stmt_AddressOfArray:
+		result = &stmt->addrArr.dest;
+		break;
 	default:
 		result = 0;
 		break;
@@ -2117,6 +2158,29 @@ void passStackArgument(FILE* out, VarSlots varSlots, CallArg* arg, u32 slotIndex
 	}
 }
 
+void writeAddOrSubAddress(FILE* out, VarSlots varSlots, const char* opStr, 
+						  Type* type, Operand dest, Operand base, Operand index) {
+					if (isVarOperand(index)) {
+						writeInstruction2Operands(out, varSlots, "movsxd", Reg_Rcx, index);
+					} else {
+						writeInstruction2Operands(out, varSlots, "mov", Reg_Rcx, index);
+					}
+					if (type->kind == Type_Pointer) {
+						writeInstruction2Operands(out, varSlots, "mov", Reg_Rax, base);
+						u32 pointeeSize = getSizeFromType(type->pointer.pointee);
+						fprintf(out, "\timul\trcx, rcx, %u\n", pointeeSize);
+						fprintf(out, "\t%s\trax, rcx\n", opStr);
+					} else {
+						assert(type->kind == Type_Array);
+						u32 offset = getRspOffsetForVar(varSlots, base, true);
+						u32 elementSize = getSizeFromType(type->array.element);
+						fprintf(out, "\tlea\trax, qword ptr [rsp + %u]\n", offset);
+						fprintf(out, "\timul\trcx, rcx, %u\n", elementSize);
+						fprintf(out, "\t%s\trax, rcx\n", opStr);
+					}
+					writeInstruction2Operands(out, varSlots, "mov", dest, Reg_Rax);
+}
+
 void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 	TemproraryMemory temp = beginTemporaryMemory(arena);
 	bool funcCalled = false;
@@ -2215,10 +2279,6 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 				writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Eax);
 			} else if (stmt->assign.op == Operator_LogicalAnd) {
 				assert(false); // We should not get logical and at this point.
-			} else if (stmt->assign.op == Operator_AddressOf) {
-				// For now, we handle only local variables here.
-				writeInstruction2Operands(out, varSlots, "lea", Reg_Rax, stmt->assign.operands[0]);
-				writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Rax);
 			} else if (stmt->assign.op == Operator_LoadPointer) {
 				writeInstruction2Operands(out, varSlots, "mov", Reg_Rax, stmt->assign.operands[0]);
 				SizeAndOffset destSizeOff = getRspOffsetAndSizeForVar(varSlots, stmt->assign.dest, true);
@@ -2245,26 +2305,8 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 				assert(leftType != 0 && rightType != 0);
 				bool plusOrMinus = (stmt->assign.op == Operator_Plus || stmt->assign.op == Operator_Minus);
 				if (plusOrMinus && ((leftType->kind == Type_Pointer || leftType->kind == Type_Array) && rightType->kind == Type_Int)) {
-					if (isVarOperand(stmt->assign.operands[1])) {
-						writeInstruction2Operands(out, varSlots, "movsxd", Reg_Rcx, stmt->assign.operands[1]);
-					} else {
-						writeInstruction2Operands(out, varSlots, "mov", Reg_Rcx, stmt->assign.operands[1]);
-					}
 					const char* opStr = (stmt->assign.op == Operator_Plus) ? "add" : "sub";
-					if (leftType->kind == Type_Pointer) {
-						writeInstruction2Operands(out, varSlots, "mov", Reg_Rax, stmt->assign.operands[0]);
-						u32 pointeeSize = getSizeFromType(leftType->pointer.pointee);
-						fprintf(out, "\timul\trcx, rcx, %u\n", pointeeSize);
-						fprintf(out, "\t%s\trax, rcx\n", opStr);
-					} else {
-						assert(leftType->kind == Type_Array);
-						u32 offset = getRspOffsetForVar(varSlots, stmt->assign.operands[0], true);
-						u32 elementSize = getSizeFromType(leftType->array.element);
-						fprintf(out, "\tlea\trax, qword ptr [rsp + %u]\n", offset);
-						fprintf(out, "\timul\trcx, rcx, %u\n", elementSize);
-						fprintf(out, "\t%s\trax, rcx\n", opStr);
-					}
-					writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Rax);
+					writeAddOrSubAddress(out, varSlots, opStr, leftType, stmt->assign.dest, stmt->assign.operands[0], stmt->assign.operands[1]);
 				} else if (stmt->assign.op == Operator_Minus &&
 					leftType->kind == Type_Pointer && (rightType->kind == Type_Pointer || rightType->kind == Type_Array)) {
 					// Pointer difference.
@@ -2463,6 +2505,15 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 					}
 				}
 			}
+		} else if (stmt->kind == Stmt_AddressOfVariable) {
+			// Handle local variables.
+			writeInstruction2Operands(out, varSlots, "lea", Reg_Rax, stmt->addrVar.var);
+			writeInstruction2Operands(out, varSlots, "mov", stmt->addrVar.dest, Reg_Rax);
+		} else if (stmt->kind == Stmt_AddressOfArray) {
+			// Handle array access: a[i].
+			Type* baseType = getOperandType(arena, func, stmt->addrArr.base);
+			assert(baseType != 0);
+			writeAddOrSubAddress(out, varSlots, "add", baseType, stmt->addrArr.dest, stmt->addrArr.base, stmt->addrArr.index);
 		} else if (stmt->kind == Stmt_ConvertType) {
 			// This is a temporary implementation and might not work correctly.
 			if (stmt->convert.destType->kind == Type_Int64 && stmt->convert.sourceType->kind == Type_Int) {
@@ -2690,10 +2741,6 @@ void writeAssignmentDebug(Arena* arena, FILE* out, FuncDef* func, Stmt* stmt) {
 			opString = stringLit("<=");
 			printSecond = true;
 			break;
-		case Operator_AddressOf:
-			opString = stringLit("&");
-			printSecond = false;
-			break;
 		case Operator_LoadPointer:
 			opString = stringLit("*");
 			printSecond = false;
@@ -2831,6 +2878,25 @@ void writeStmtsDebug(Arena* arena, SingleList<FuncDef> funcDefs, String filePath
 					writeOperandDebug(arena, out, stmt->storeArr.index);
 					fprintf(out, "] = ");
 					writeOperandDebug(arena, out, stmt->storeArr.value);
+					writeSizeDebug(out, stmt);
+					fprintf(out, "\n");
+					break;
+				}
+				case Stmt_AddressOfVariable: {
+					writeOperandDebug(arena, out, stmt->addrVar.dest);
+					fprintf(out, " = &");
+					writeOperandDebug(arena, out, stmt->addrVar.var);
+					writeSizeDebug(out, stmt);
+					fprintf(out, "\n");
+					break;
+				}
+				case Stmt_AddressOfArray: {
+					writeOperandDebug(arena, out, stmt->addrArr.dest);
+					fprintf(out, " = &");
+					writeOperandDebug(arena, out, stmt->addrArr.base);
+					fprintf(out, "[");
+					writeOperandDebug(arena, out, stmt->addrArr.index);
+					fprintf(out, "]");
 					writeSizeDebug(out, stmt);
 					fprintf(out, "\n");
 					break;
