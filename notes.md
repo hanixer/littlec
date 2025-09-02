@@ -17,17 +17,50 @@ Next constructs:
 * VVV Local variables
 * VVV Function declaration and call
 * VVV Pointers
-    * Pointer arithmetic
+    * VVV Pointer arithmetic
 * Arrays
     * Multi-dimensional arrays...
 * Add some other primitive types
+    * char
+    * void
+        * void pointer
+        * void return type
 * Structs
+* Strings
+* Source locations
 * Global variables
 * Call external functions
 * Floating-point computations
 * Type conversions
 * Local variables with the same name in different scopes.
 * sizeof
+
+## char type
+
+With the introduction of the char type we are going to need a lot of conversions.
+
+In the machine code, operands should have the same size, unless there is a literal.
+
+We don't have a good and general register allocation now, so looks like we will
+need to do conversions in code generation, not in IR creation.
+
+```
+int a;
+char c;
+int b = a + c;
+```
+
+```
+$t = convert c int
+b = a + $t
+```
+
+```
+movxsd eax, byte ptr [rsp + off]
+mov dword ptr [rsp + off2], eax
+mov eax, dword ptr [rsp + aoff]
+add eax, dword ptr [rsp off2]
+```
 
 ## Pointer operations
 

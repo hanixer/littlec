@@ -33,12 +33,16 @@ enum Reg {
 	Reg_Al,
 	Reg_Rcx,
 	Reg_Ecx,
+	Reg_Cl,
 	Reg_Rdx,
 	Reg_Edx,
+	Reg_Dl,
 	Reg_R8,
 	Reg_R8d,
+	Reg_R8b,
 	Reg_R9,
 	Reg_R9d,
+	Reg_R9b,
 };
 
 struct Operand {
@@ -184,6 +188,7 @@ struct FuncBody {
 enum TypeKind {
 	Type_Int,
 	Type_Int64,
+	Type_Char,
 	Type_Pointer,
 	Type_Array
 };
@@ -280,6 +285,12 @@ Type* createIntType(Arena* arena) {
 	return result;
 }
 
+Type* createCharType(VisitData* data) {
+	Type* result = arenaPushStruct(data->arena, Type);
+	result->kind = Type_Char;
+	return result;
+}
+
 Type* createIntType(VisitData* data) {
 	return createIntType(data->arena);
 }
@@ -341,15 +352,24 @@ Type* getOperandType(VisitData* data, Operand expr) {
 
 u32 getSizeFromType(Type* type) {
 	u32 size;
-	if (type->kind == Type_Int) {
+	switch (type->kind) {
+	case Type_Char:
+		size = 1;
+		break;
+	case Type_Int:
 		size = 4;
-	} else if (type->kind == Type_Int64) {
+		break;
+	case Type_Int64:
 		size = 8;
-	} else if (type->kind == Type_Pointer) {
+		break;
+	case Type_Pointer:
 		size = 8;
-	} else {
+		break;
+	default:
+		size = 8;
+		fprintf(stderr, "Cannot get size from type: %d\n", type->kind);
 		assert(false);
-		size = 8;
+		break;
 	}
 	return size;
 }
@@ -777,6 +797,16 @@ Type* getArrayOrPointerElementType(Type* type) {
 	return result;
 }
 
+Type* tryCreateBasicTypeFromNode(VisitData* data, TSNode typeNode) {
+	Type* result = 0;
+	if (nodeContentEqualsString(data->sourceCodeData, typeNode, stringLit("int"))) {
+		result = createIntType(data);
+	} else if (nodeContentEqualsString(data->sourceCodeData, typeNode, stringLit("char"))) {
+		result = createCharType(data);
+	}
+	return result;
+}
+
 Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 	TSSymbol nodeSymbol = ts_node_symbol(node);
 	if (nodeSymbol == sym_number_literal) {
@@ -957,6 +987,16 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 				fprintf(stderr, "Cannot get type for left or right sub expression\n");
 				printTypeMap(data->arena, data->currFunc);
 				assert(false);
+			} else if (leftType->kind == Type_Char && right.kind == Operand_IntLiteral) {
+				resultType = leftType;
+			} else if (left.kind == Operand_IntLiteral && rightType->kind == Type_Char) {
+				resultType = rightType;
+			} else if (leftType->kind == Type_Char && rightType->kind == Type_Int) {
+				resultType = rightType;
+			} else if (leftType->kind == Type_Int && rightType->kind == Type_Char) {
+				resultType = leftType;
+			} else if (leftType->kind == Type_Char && rightType->kind == Type_Char) {
+				resultType = leftType;
 			} else if (leftType->kind == Type_Int && rightType->kind == Type_Int) {
 				resultType = leftType;
 			} else if (leftType->kind == Type_Int && rightType->kind == Type_Pointer) {
@@ -1307,11 +1347,9 @@ void visitStmt(VisitData* data, TSNode node) {
 		TSNode initNode;
 		bool initNodeAvailable = false;
 		String name = stringLit("");
-		Type* type = 0;
 		TSNode typeNode = ts_node_child_by_field_id(node, field_type);
-		if (nodeContentEqualsString(data->sourceCodeData, typeNode, stringLit("int"))) {
-			type = createIntType(data);
-		} else {
+		Type* type = tryCreateBasicTypeFromNode(data, typeNode);
+		if (type == 0) {
 			fprintf(stderr, "Unsupported type for variable: %s\n", stringFromNode(data->arena, data->sourceCodeData, typeNode).data);
 			assert(false);
 		}
@@ -1515,10 +1553,8 @@ void visitFunc(VisitData* data, TSNode node) {
 	TSNode declarator = ts_node_child_by_field_id(node, field_declarator);
 	bool returnsPointer = false;
 	TSNode typeNode = ts_node_child_by_field_id(node, field_type);
-	Type* returnType = 0;
-	if (nodeContentEqualsString(data->sourceCodeData, typeNode, stringLit("int"))) {
-		returnType = createIntType(data);
-	} else {
+	Type* returnType = tryCreateBasicTypeFromNode(data, typeNode);
+	if (returnType == 0) {
 		fprintf(stderr, "Unsupported return type for function %s\n", stringFromNode(data->arena, data->sourceCodeData, typeNode).data);
 		assert(false);
 	}
@@ -1554,10 +1590,8 @@ void visitFunc(VisitData* data, TSNode node) {
 		TSNode paramTypeNode = ts_node_child_by_field_id(paramNode, field_type);
 		TSNode paramDeclarator = ts_node_child_by_field_id(paramNode, field_declarator);
 		bool isPointer = false;
-		Type* paramType = 0;
-		if (nodeContentEqualsString(data->sourceCodeData, paramTypeNode, stringLit("int"))) {
-			paramType = createIntType(data);
-		} else {
+		Type* paramType = tryCreateBasicTypeFromNode(data, paramTypeNode);
+		if (paramType == 0) {
 			fprintf(stderr, "Unsupported type for parameter: %s\n", stringFromNode(data->arena, data->sourceCodeData, paramTypeNode).data);
 			assert(false);
 		}
@@ -1661,9 +1695,7 @@ struct VarSlot {
 
 struct VarSlots {
 	Hashmap varsMap;
-	u32 slotsCount;
 	u32 stackParamCount;
-	u32 slotsSpace;
 	u32 bytesInFrame;
 	u32 lastOffset;
 };
@@ -1712,7 +1744,10 @@ struct SizeAlignment {
 
 SizeAlignment getSizeAndAlignmentForType(Type* type) {
 	SizeAlignment sizeAlign;
-	if (type->kind == Type_Int) {
+	if (type->kind == Type_Char) {
+		sizeAlign.size = 1;
+		sizeAlign.alignment = 1;
+	} else if (type->kind == Type_Int) {
 		sizeAlign.size = 4;
 		sizeAlign.alignment = 4;
 	} else if (type->kind == Type_Int64) {
@@ -1819,7 +1854,6 @@ VarSlots assignVarsToSlots(Arena* arena, FuncDef* func) {
 			addSlot(arena, func, &result, *dest, VarSlot_Local);
 		}
 	}
-	result.slotsSpace = align(result.slotsCount * 4, 8);
 	return result;
 }
 
@@ -1915,7 +1949,7 @@ u32 getRspOffsetForVar(VarSlots varSlots, Operand var, bool arrayAsPointer) {
 	return result;
 }
 
-const char* getRegString(Reg reg) {
+char* getRegString(Reg reg) {
 	switch (reg) {
 		case Reg_Rax:
 			return "rax";
@@ -1927,18 +1961,26 @@ const char* getRegString(Reg reg) {
 			return "rcx";
 		case Reg_Ecx:
 			return "ecx";
+		case Reg_Cl:
+			return "cl";
 		case Reg_Rdx:
 			return "rdx";
 		case Reg_Edx:
 			return "edx";
+		case Reg_Dl:
+			return "dl";
 		case Reg_R8:
 			return "r8";
 		case Reg_R8d:
 			return "r8d";
+		case Reg_R8b:
+			return "r8b";
 		case Reg_R9:
 			return "r9";
 		case Reg_R9d:
 			return "r9d";
+		case Reg_R9b:
+			return "r9b";
 		default:
 			fprintf(stderr, "Cannot get string for reg %d\n", reg);
 			assert(false);
@@ -1951,6 +1993,8 @@ char* getWordStringFromSize(u64 size) {
 		return "qword";
 	} else if (size == 4) {
 		return "dword";
+	} else if (size == 1) {
+		return "byte";
 	} else {
 		fprintf(stderr, "Cannot get word string for size %llu\n", size);
 		assert(false);
@@ -1969,16 +2013,9 @@ void writeOperand(FILE* out, Operand operand, VarSlots varSlots, bool newLine) {
 		if (pair != 0) {
 			VarSlot* slot = (VarSlot*)pair->value;
 			assert(slot != 0);
-			if (slot->size == 8) {
-				fprintf(out, "qword");
-			} else if (slot->size == 4) {
-				fprintf(out, "dword");
-			} else {
-				fprintf(stderr, "Unhandled size for variable: %u\n", slot->size);
-				assert(false);
-			}
+			char* wordStr = getWordStringFromSize(slot->size);
 			u32 offset = getRspOffsetForVar(varSlots, slot);
-			fprintf(out, " ptr [rsp + %u]", offset);
+			fprintf(out, "%s ptr [rsp + %u]", wordStr, offset);
 		} else {
 			printf("==========================\n");
 			printf("Failed to find a variable:\n");
@@ -2073,7 +2110,19 @@ const char* getSetFlagInstForComparison(Operator op) {
 
 Reg lowerRegSizeIfNeeded(u32 size, Reg regq) {
 	Reg result = regq;
-	if (size == 4) {
+	if (size == 1) {
+		if (regq == Reg_Rcx) {
+			result = Reg_Cl;
+		} else if (regq == Reg_Rdx) {
+			result = Reg_Dl;
+		} else if (regq == Reg_Rax) {
+			result = Reg_Al;
+		} else if (regq == Reg_R8) {
+			result = Reg_R8b;
+		} else if (regq == Reg_R9) {
+			result = Reg_R9b;
+		}
+	} else if (size == 4) {
 		if (regq == Reg_Rcx) {
 			result = Reg_Ecx;
 		} else if (regq == Reg_Rdx) {
@@ -2111,8 +2160,7 @@ void passRegArgument(FILE* out, VarSlots varSlots, Reg reg, CallArg* arg) {
 			VarSlot* slot = (VarSlot*)pair->value;
 			u32 offset = getRspOffsetForVar(varSlots, slot);
 			if (slot->type->kind == Type_Array) {
-				fprintf(out, "\tlea\t%s, qword ptr [rsp + %u]\n",
-	getRegString(reg), offset);
+				fprintf(out, "\tlea\t%s, qword ptr [rsp + %u]\n", getRegString(reg), offset);
 			} else {
 				u32 argSize = slot->size;
 				reg = lowerRegSizeIfNeeded(argSize, reg);
@@ -2179,6 +2227,16 @@ void writeAddOrSubAddress(FILE* out, VarSlots varSlots, const char* opStr,
 						fprintf(out, "\t%s\trax, rcx\n", opStr);
 					}
 					writeInstruction2Operands(out, varSlots, "mov", dest, Reg_Rax);
+}
+
+VarSlot* getVarSlot(VarSlots varSlots, Operand var) {
+	assert(isVarOperand(var));
+	KeyValuePair* pair = hashmapSearch(&varSlots.varsMap, var.varName);
+	VarSlot* result = 0;
+	if (pair != 0) {
+		result = (VarSlot*)pair->value;
+	}
+	return result;
 }
 
 void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
@@ -2282,6 +2340,11 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 			} else if (stmt->assign.op == Operator_LoadPointer) {
 				writeInstruction2Operands(out, varSlots, "mov", Reg_Rax, stmt->assign.operands[0]);
 				SizeAndOffset destSizeOff = getRspOffsetAndSizeForVar(varSlots, stmt->assign.dest, true);
+				const char* regStr = getRegString(lowerRegSizeIfNeeded(stmt->size, Reg_Rax));
+				const char* wordStr = getWordStringFromSize(stmt->size);
+				fprintf(out, "\tmov\t%s, %s ptr [rax]\n", regStr, wordStr);
+				fprintf(out, "\tmov\t%s ptr [rsp + %u], %s\n", wordStr, destSizeOff.offset, regStr);
+/*
 				if (destSizeOff.size == 8) {
 					fprintf(out, "\tmov\trax, qword ptr [rax]\n");
 					fprintf(out, "\tmov\tqword ptr [rsp + %u], rax\n", destSizeOff.offset);
@@ -2289,6 +2352,7 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 					fprintf(out, "\tmov\teax, dword ptr [rax]\n");
 					fprintf(out, "\tmov\tdword ptr [rsp + %u], eax\n", destSizeOff.offset);
 				 }
+			*/
 			} else {
 				const char* opString;
 				if (stmt->assign.op == Operator_Plus) {
@@ -2328,16 +2392,35 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 					equal(stmt->assign.dest, stmt->assign.operands[0])) {
 					// Optimize the case where we change a variable by a constant.
 					writeInstruction2Operands(out, varSlots, opString, stmt->assign.dest, stmt->assign.operands[1]);
+				} else if (stmt->assign.op == Operator_Mult && 
+					stmt->size == 1 && 
+					isVarOperand(stmt->assign.operands[0]) && 
+					stmt->assign.operands[1].kind == Operand_IntLiteral) {
+					writeInstruction2Operands(out, varSlots, "movsx", Reg_Eax, stmt->assign.operands[0]);
+					fprintf(out, "\timul\teax, eax, ");
+					writeOperand(out, stmt->assign.operands[1], varSlots, true);
+					writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Al);
 				} else {
 					assert(leftType->kind != Type_Pointer && rightType->kind != Type_Pointer); // Other pointer operations to be implemented.
 					// x86 does not allow memory to memory operation,
 					// we need to pass it through intermediary register.
 					Reg reg = lowerRegSizeIfNeeded(stmt->size, Reg_Rax);
 					const char* regStr = getRegString(reg);
-					fprintf(out, "\tmov\t%s, ", regStr);
+					if (getSizeFromType(leftType) < stmt->size) {
+						fprintf(out, "\tmovsx\t%s, ", regStr);
+					} else {
+						fprintf(out, "\tmov\t%s, ", regStr);
+					}
 					writeOperand(out, stmt->assign.operands[0], varSlots, true);
-					fprintf(out, "\t%s\t%s, ", opString, regStr);
-					writeOperand(out, stmt->assign.operands[1], varSlots, true);
+					if (getSizeFromType(rightType) < stmt->size) {
+						const char* regStr2 = getRegString(lowerRegSizeIfNeeded(stmt->size, Reg_Rcx));
+						fprintf(out, "\tmovsx\t%s, ", regStr2);
+						writeOperand(out, stmt->assign.operands[1], varSlots, true);
+						fprintf(out, "\t%s\t%s, %s\n", opString, regStr, regStr2);
+					} else {
+						fprintf(out, "\t%s\t%s, ", opString, regStr);
+						writeOperand(out, stmt->assign.operands[1], varSlots, true);
+					}
 					writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, reg);
 				}
 			}
@@ -2348,12 +2431,41 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 			SizeAndOffset destSizeOff = getRspOffsetAndSizeForVar(varSlots, stmt->storePtr.dest, true);
 			assert(destSizeOff.size == 8);
 			fprintf(out, "\tmov\trax, qword ptr [rsp + %u]\n", destSizeOff.offset);
-			u32 valueSize = 4;
-			SizeAndOffset valueSizeOff = {};
-			if (isVarOperand(stmt->storePtr.value)) {
+			VarSlot* destSlot = getVarSlot(varSlots, stmt->storePtr.dest);
+			assert(destSlot != 0);
+			assert(destSlot->type->kind == Type_Pointer);
+			u32 destSize = getSizeFromType(destSlot->type->pointer.pointee);
+
+			// dest val
+			// 4	4	dword	ecx	dword
+			// 1	1	byte	cl	byte	mov
+			// 4	1	byte	cl	dword	movsx
+			// 1	4	dword	ecx	byte	mov
+			const char* wordStr1;
+			const char* regStr1;
+			if (stmt->storePtr.value.kind == Operand_IntLiteral) {
+				wordStr1 = getWordStringFromSize(destSize);
+				fprintf(out, "\tmov\t%s ptr [rax], %d\n", wordStr1, stmt->storePtr.value.intValue);
+			} else {
+				assert(isVarOperand(stmt->storePtr.value));
+				SizeAndOffset valueSizeOff = {};
 				valueSizeOff = getRspOffsetAndSizeForVar(varSlots, stmt->storePtr.value, true);
-				valueSize = valueSizeOff.size;
+				u32 valueSize = valueSizeOff.size;
+				if (valueSize == 1 && destSize == 4) {
+					fprintf(out, "\tmovsx\tecx, byte ptr [rsp + %u]\n", valueSizeOff.offset);
+					fprintf(out, "\tmov\tdword ptr [rax], ecx\n");
+				} else if (valueSize == 4 && destSize == 1) {
+					fprintf(out, "\tmov\tecx, dword ptr [rsp + %u]\n", valueSizeOff.offset);
+					fprintf(out, "\tmov\tbyte ptr [rax], cl\n");
+				} else {
+					assert(valueSize == destSize);
+					regStr1 = getRegString(lowerRegSizeIfNeeded(destSize, Reg_Rcx));
+					wordStr1 = getWordStringFromSize(destSize);
+					fprintf(out, "\tmov\t%s, %s ptr [rsp + %u]\n", regStr1, wordStr1, valueSizeOff.offset);
+					fprintf(out, "\tmov\t%s ptr [rax], %s\n", wordStr1, regStr1);
+				}
 			}
+/*
 			if (valueSize == 8) {
 				fprintf(out, "\tmov\trcx, qword ptr [rsp + %u]\n", valueSizeOff.offset);
 				fprintf(out, "\tmov\tqword ptr [rax], rcx\n");
@@ -2362,6 +2474,7 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 				writeOperand(out, stmt->storePtr.value, varSlots, true);
 				fprintf(out, "\tmov\tdword ptr [rax], ecx\n");
 			}
+		*/
 		} else if (stmt->kind == Stmt_LoadArray) {
 			assert(isVarOperand(stmt->loadArr.dest));
 			KeyValuePair* pair = hashmapSearch(&varSlots.varsMap, stmt->loadArr.base.varName);
@@ -2526,9 +2639,14 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 				assert(false);
 			}
 		} else if (stmt->kind == Stmt_Return) {
-			const char* regStr = getRegString(lowerRegSizeIfNeeded(stmt->size, Reg_Rax));
-			fprintf(out, "\tmov\t%s, ", regStr);
-			writeOperand(out, stmt->ret.operand, varSlots, true);
+			if (stmt->size == 1) {
+				fprintf(out, "\tmovsx\teax, ");
+				writeOperand(out, stmt->ret.operand, varSlots, true);
+			} else {
+				const char* regStr = getRegString(lowerRegSizeIfNeeded(stmt->size, Reg_Rax));
+				fprintf(out, "\tmov\t%s, ", regStr);
+				writeOperand(out, stmt->ret.operand, varSlots, true);
+			}
 
 			// This will add a jump even if the label follows immediately.
 			// It does not matter for now. We can later make a pass to remove it.
@@ -2650,6 +2768,9 @@ void writeTypeDebug(FILE* out, Type* type, bool newLine) {
 			} else if (type->kind == Type_Array) {
 				fprintf(out, "[%u]", type->array.size);
 				type = type->array.element;
+			} else if (type->kind == Type_Char) {
+				fprintf(out, "char");
+				break;
 			} else if (type->kind == Type_Int) {
 				fprintf(out, "int");
 				break;
