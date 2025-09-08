@@ -35,6 +35,56 @@ Next constructs:
 * Local variables with the same name in different scopes.
 * sizeof
 
+## New representation
+
+I started thinking about changing internal data structures. Introduce new intermediate
+representation, something like AsmInstr. I think it should be easier to work with this'
+structure, because now I need to do very similar manipulations manually, like transfering
+data from memory to memory. The data should go through a register in this case,
+and I should always remember about that, even in more complex structures, like array accesses.
+
+I want to add register allocation, too, because I think it should simplify the implementation.
+
+Example
+
+```
+a[i] = b;
+---
+store base:a index:i value:b
+---
+mov 
+```
+
+LLVM uses this
+
+```
+%2 = load i32*, i32** %a.addr, align 8
+%3 = load i32, i32* %i, align 4
+%idxprom = sext i32 %3 to i64
+%arrayidx = getelementptr inbounds i32, i32* %2, i64 %idxprom
+%4 = load i32, i32* %arrayidx, align 4
+```
+
+How to convert this
+
+```
+%0 = load i32, i32* %b.addr, align 4
+%1 = load i32*, i32** %a.addr, align 8
+%2 = load i32, i32* %i.addr, align 4
+%idxprom = sext i32 %2 to i64
+%arrayidx = getelementptr inbounds i32, i32* %1, i64 %idxprom
+store i32 %0, i32* %arrayidx, align 4
+```
+
+to that
+
+```
+mov     edx, dword ptr [rbp - 16]
+mov     rax, qword ptr [rbp - 8]
+movsxd  rcx, dword ptr [rbp - 12]
+mov     dword ptr [rax + 4*rcx], edx
+```
+
 ## char type
 
 With the introduction of the char type we are going to need a lot of conversions.

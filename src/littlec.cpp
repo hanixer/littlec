@@ -88,6 +88,9 @@ enum Operator {
 	Operator_LogicalNot,
 	Operator_LogicalAnd,
 	Operator_LogicalOr,
+	Operator_BitwiseNot,
+	Operator_BitwiseOr,
+	Operator_BitwiseAnd,
 	Operator_Equal,
 	Operator_NotEqual,
 	Operator_Greater,
@@ -95,6 +98,8 @@ enum Operator {
 	Operator_Less,
 	Operator_LessEqual,
 	Operator_LoadPointer,
+	Operator_ShiftLeft,
+	Operator_ShiftRight,
 };
 
 struct CallArg {
@@ -622,10 +627,16 @@ Operator getOperatorFromSymbol(TSSymbol symbol) {
 			return Operator_Mult;
 		case anon_sym_SLASH:
 			return Operator_Div;
+		case anon_sym_AMP:
+			return Operator_BitwiseAnd;
 		case anon_sym_AMP_AMP:
 			return Operator_LogicalAnd;
+		case anon_sym_PIPE:
+			return Operator_BitwiseOr;
 		case anon_sym_PIPE_PIPE:
 			return Operator_LogicalOr;
+		case anon_sym_TILDE:
+			return Operator_BitwiseNot;
 		case anon_sym_EQ_EQ:
 			return Operator_Equal;
 		case anon_sym_BANG_EQ:
@@ -638,6 +649,10 @@ Operator getOperatorFromSymbol(TSSymbol symbol) {
 			return Operator_Less;
 		case anon_sym_LT_EQ:
 			return Operator_LessEqual;
+		case anon_sym_LT_LT:
+			return Operator_ShiftLeft;
+		case anon_sym_GT_GT:
+			return Operator_ShiftRight;
 		default:
 			fprintf(stderr, "Wrong operation symbol %d\n", symbol);
 			assert(false);
@@ -2208,25 +2223,25 @@ void passStackArgument(FILE* out, VarSlots varSlots, CallArg* arg, u32 slotIndex
 
 void writeAddOrSubAddress(FILE* out, VarSlots varSlots, const char* opStr, 
 						  Type* type, Operand dest, Operand base, Operand index) {
-					if (isVarOperand(index)) {
-						writeInstruction2Operands(out, varSlots, "movsxd", Reg_Rcx, index);
-					} else {
-						writeInstruction2Operands(out, varSlots, "mov", Reg_Rcx, index);
-					}
-					if (type->kind == Type_Pointer) {
-						writeInstruction2Operands(out, varSlots, "mov", Reg_Rax, base);
-						u32 pointeeSize = getSizeFromType(type->pointer.pointee);
-						fprintf(out, "\timul\trcx, rcx, %u\n", pointeeSize);
-						fprintf(out, "\t%s\trax, rcx\n", opStr);
-					} else {
-						assert(type->kind == Type_Array);
-						u32 offset = getRspOffsetForVar(varSlots, base, true);
-						u32 elementSize = getSizeFromType(type->array.element);
-						fprintf(out, "\tlea\trax, qword ptr [rsp + %u]\n", offset);
-						fprintf(out, "\timul\trcx, rcx, %u\n", elementSize);
-						fprintf(out, "\t%s\trax, rcx\n", opStr);
-					}
-					writeInstruction2Operands(out, varSlots, "mov", dest, Reg_Rax);
+	if (isVarOperand(index)) {
+		writeInstruction2Operands(out, varSlots, "movsxd", Reg_Rcx, index);
+	} else {
+		writeInstruction2Operands(out, varSlots, "mov", Reg_Rcx, index);
+	}
+	if (type->kind == Type_Pointer) {
+		writeInstruction2Operands(out, varSlots, "mov", Reg_Rax, base);
+		u32 pointeeSize = getSizeFromType(type->pointer.pointee);
+		fprintf(out, "\timul\trcx, rcx, %u\n", pointeeSize);
+		fprintf(out, "\t%s\trax, rcx\n", opStr);
+	} else {
+		assert(type->kind == Type_Array);
+		u32 offset = getRspOffsetForVar(varSlots, base, true);
+		u32 elementSize = getSizeFromType(type->array.element);
+		fprintf(out, "\tlea\trax, qword ptr [rsp + %u]\n", offset);
+		fprintf(out, "\timul\trcx, rcx, %u\n", elementSize);
+		fprintf(out, "\t%s\trax, rcx\n", opStr);
+	}
+	writeInstruction2Operands(out, varSlots, "mov", dest, Reg_Rax);
 }
 
 VarSlot* getVarSlot(VarSlots varSlots, Operand var) {
@@ -2293,7 +2308,7 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 					VarSlot* rightSlot = (VarSlot*)pair->value;
 					u32 offset = getRspOffsetForVar(varSlots, rightSlot);
 					if (rightSlot->type->kind == Type_Array) {
-						fprintf(out, "\tlea\t%s, qword ptr [rsp + %u]\n", getRegString(Reg_Rax), offset);
+						fprintf(out, "\tlea\trax, qword ptr [rsp + %u]\n", offset);
 						writeInstruction2Operands(out, varSlots, "mov", stmt->assign.dest, Reg_Rax);
 					} else {
 						Reg reg = lowerRegSizeIfNeeded(stmt->size, Reg_Rax);
@@ -2361,6 +2376,12 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 					opString = "sub";
 				} else if (stmt->assign.op == Operator_Mult) {
 					opString = "imul";
+				} else if (stmt->assign.op == Operator_BitwiseAnd) {
+					opString = "and";
+				} else if (stmt->assign.op == Operator_BitwiseOr) {
+					opString = "or";
+				} else if (stmt->assign.op == Operator_ShiftLeft) {
+					opString = "or";
 				} else {
 					opString = "add";
 				}
@@ -2435,12 +2456,6 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 			assert(destSlot != 0);
 			assert(destSlot->type->kind == Type_Pointer);
 			u32 destSize = getSizeFromType(destSlot->type->pointer.pointee);
-
-			// dest val
-			// 4	4	dword	ecx	dword
-			// 1	1	byte	cl	byte	mov
-			// 4	1	byte	cl	dword	movsx
-			// 1	4	dword	ecx	byte	mov
 			const char* wordStr1;
 			const char* regStr1;
 			if (stmt->storePtr.value.kind == Operand_IntLiteral) {
@@ -2465,16 +2480,6 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 					fprintf(out, "\tmov\t%s ptr [rax], %s\n", wordStr1, regStr1);
 				}
 			}
-/*
-			if (valueSize == 8) {
-				fprintf(out, "\tmov\trcx, qword ptr [rsp + %u]\n", valueSizeOff.offset);
-				fprintf(out, "\tmov\tqword ptr [rax], rcx\n");
-			} else {
-				fprintf(out, "\tmov\tecx, ");
-				writeOperand(out, stmt->storePtr.value, varSlots, true);
-				fprintf(out, "\tmov\tdword ptr [rax], ecx\n");
-			}
-		*/
 		} else if (stmt->kind == Stmt_LoadArray) {
 			assert(isVarOperand(stmt->loadArr.dest));
 			KeyValuePair* pair = hashmapSearch(&varSlots.varsMap, stmt->loadArr.base.varName);
@@ -2826,12 +2831,24 @@ void writeAssignmentDebug(Arena* arena, FILE* out, FuncDef* func, Stmt* stmt) {
 			opString = stringLit("-");
 			printSecond = false;
 			break;
+		case Operator_BitwiseNot:
+			opString = stringLit("~");
+			printSecond = false;
+			break;
 		case Operator_LogicalNot:
 			opString = stringLit("!");
 			printSecond = false;
 			break;
+		case Operator_BitwiseAnd:
+			opString = stringLit("&");
+			printSecond = true;
+			break;
 		case Operator_LogicalAnd:
 			opString = stringLit("&&");
+			printSecond = true;
+			break;
+		case Operator_BitwiseOr:
+			opString = stringLit("|");
 			printSecond = true;
 			break;
 		case Operator_LogicalOr:
@@ -2865,6 +2882,14 @@ void writeAssignmentDebug(Arena* arena, FILE* out, FuncDef* func, Stmt* stmt) {
 		case Operator_LoadPointer:
 			opString = stringLit("*");
 			printSecond = false;
+			break;
+		case Operator_ShiftLeft:
+			opString = stringLit("<<");
+			printSecond = true;
+			break;
+		case Operator_ShiftRight:
+			opString = stringLit(">>");
+			printSecond = true;
 			break;
 	}
 	if (opString.size > 0) {
