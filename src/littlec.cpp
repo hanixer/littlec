@@ -12,214 +12,14 @@
 #include "parser_defs.h"
 #include "memory.h"
 #include "strings.h"
+#include "ir.h"
+#include "machine.h"
 
+#include "ir.cpp"
 #include "strings.cpp"
 #include "hashmap.cpp"
 #include "memory.cpp"
-
-// Move some of them to some common file common.h sometime.
-#define arrayCount(a) (sizeof(a)/sizeof((a)[0]))
-
-enum OperandKind {
-	Operand_Variable,
-	Operand_IntLiteral,
-	Operand_TemporaryVar,
-	Operand_Reg,
-};
-
-enum Reg {
-	Reg_Rax,
-	Reg_Eax,
-	Reg_Al,
-	Reg_Rcx,
-	Reg_Ecx,
-	Reg_Cl,
-	Reg_Rdx,
-	Reg_Edx,
-	Reg_Dl,
-	Reg_R8,
-	Reg_R8d,
-	Reg_R8b,
-	Reg_R9,
-	Reg_R9d,
-	Reg_R9b,
-};
-
-struct Operand {
-	OperandKind kind;
-	union {
-		String varName;
-		i32 intValue;
-		Reg reg;
-	};
-};
-
-enum StmtKind {
-	Stmt_Assignment,
-	Stmt_Return,
-	Stmt_Break,
-	Stmt_Continue,
-	Stmt_Compare,
-	Stmt_Jump,
-	Stmt_JumpEq,
-	Stmt_JumpNotEq,
-	Stmt_JumpLess,
-	Stmt_JumpLessEq,
-	Stmt_JumpGreater,
-	Stmt_JumpGreaterEq,
-	Stmt_MoveZeroExtend,
-	Stmt_Label,
-	Stmt_Call,
-	Stmt_StorePointer,
-	Stmt_LoadArray,
-	Stmt_StoreArray,
-	Stmt_AddressOfVariable,
-	Stmt_AddressOfArray,
-	Stmt_ConvertType,
-};
-
-enum Operator {
-	Operator_Plus,
-	Operator_Minus,
-	Operator_Mult,
-	Operator_Div,
-	Operator_Assignment,
-	Operator_Negate,
-	Operator_LogicalNot,
-	Operator_LogicalAnd,
-	Operator_LogicalOr,
-	Operator_BitwiseNot,
-	Operator_BitwiseOr,
-	Operator_BitwiseAnd,
-	Operator_Equal,
-	Operator_NotEqual,
-	Operator_Greater,
-	Operator_GreaterEqual,
-	Operator_Less,
-	Operator_LessEqual,
-	Operator_LoadPointer,
-	Operator_ShiftLeft,
-	Operator_ShiftRight,
-};
-
-struct CallArg {
-	Operand arg;
-	CallArg* next;
-};
-
-struct Type;
-
-struct Stmt {
-	StmtKind kind;
-	u32 size;
-	union {
-		struct {
-			Operand operand;
-		} ret;
-		struct {
-			Operator op;
-			Operand dest;
-			Operand operands[2];
-		} assign;
-		struct {
-			u32 labelNum;
-		} jump;
-		struct {
-			Operand operands[2];
-		} cmp;
-		struct {
-			u32 labelNum;
-		} label;
-		struct {
-			Operand dest;
-			String funcName;
-			SingleList<CallArg> args;
-			u32 argCount;
-		} call;
-		struct {
-			Operand dest;
-			Operand value;
-		} storePtr;
-		struct {
-			Operand dest;
-			Operand base;
-			Operand index;
-		} loadArr;
-		struct {
-			Operand base;
-			Operand index;
-			Operand value;
-		} storeArr;
-		struct {
-			Operand dest;
-			Operand var;
-		} addrVar;
-		struct {
-			Operand dest;
-			Operand base;
-			Operand index;
-		} addrArr;
-		struct {
-			Operand dest;
-			Operand source;
-			Type* destType;
-			Type* sourceType;
-		} convert;
-	};
-	Stmt* next;
-};
-
-struct DeclaredVar {
-	String name;
-	DeclaredVar* next;
-};
-
-struct Param {
-	String name;
-	Param* next;
-};
-
-struct FuncSignature {
-	String name;
-	SingleList<Param> params;
-	u32 paramCount;
-};
-
-struct FuncBody {
-	SingleList<Stmt> stmts;
-	u32 funcEndLabelNum;
-};
-
-enum TypeKind {
-	Type_Int,
-	Type_Int64,
-	Type_Char,
-	Type_Pointer,
-	Type_Array
-};
-
-struct Type {
-	TypeKind kind;
-	union {
-		struct {
-			Type* pointee;
-		} pointer;
-		struct {
-			Type* element;
-			u32 size;
-			bool sizeKnown;
-		} array;
-	};
-};
-
-struct FuncDef {
-	FuncSignature signature;
-	FuncBody body;
-	SingleList<DeclaredVar> declearedVars;
-	Hashmap varTypeMap;
-	Type* returnType;
-	FuncDef* next;
-};
+#include "machine.cpp"
 
 struct LineTable {
 	u32* linesOffsets;
@@ -353,30 +153,6 @@ Type* getOperandType(Arena* arena, FuncDef* func, Operand expr) {
 
 Type* getOperandType(VisitData* data, Operand expr) {
 	return getOperandType(data->arena, data->currFunc, expr);
-}
-
-u32 getSizeFromType(Type* type) {
-	u32 size;
-	switch (type->kind) {
-	case Type_Char:
-		size = 1;
-		break;
-	case Type_Int:
-		size = 4;
-		break;
-	case Type_Int64:
-		size = 8;
-		break;
-	case Type_Pointer:
-		size = 8;
-		break;
-	default:
-		size = 8;
-		fprintf(stderr, "Cannot get size from type: %d\n", type->kind);
-		assert(false);
-		break;
-	}
-	return size;
 }
 
 void addDeclaredVar(VisitData* data, String name, bool isPointer, Type* type) {
@@ -1692,35 +1468,6 @@ void findAndExecuteClang(Arena* arena, char* asmFile, char* outputFile) {
 	endTemporaryMemory(temporary);
 }
 
-enum VarSlotKind {
-	VarSlot_RegParam,
-	VarSlot_StackParam,
-	VarSlot_Local,
-};
-
-struct VarSlot {
-	VarSlot* next;
-	Type* type;
-	Operand var;
-	u32 index;
-	VarSlotKind kind;
-	u32 offset;
-	u32 size;
-};
-
-struct VarSlots {
-	Hashmap varsMap;
-	u32 stackParamCount;
-	u32 bytesInFrame;
-	u32 lastOffset;
-};
-
-u32 align(u32 value, u32 alignment) {
-	u32 m1 = alignment - 1;
-	u32 result = (value + m1) & ~m1;
-	return result;
-}
-
 bool isVarOperand(Operand operand) {
 	return operand.kind == Operand_Variable
 		|| operand.kind == Operand_TemporaryVar;
@@ -1996,6 +1743,8 @@ char* getRegString(Reg reg) {
 			return "r9d";
 		case Reg_R9b:
 			return "r9b";
+		case Reg_Rsp:
+			return "rsp";
 		default:
 			fprintf(stderr, "Cannot get string for reg %d\n", reg);
 			assert(false);
@@ -2121,36 +1870,6 @@ const char* getSetFlagInstForComparison(Operator op) {
 			assert(false);
 			return "invlidInstru";
 	}
-}
-
-Reg lowerRegSizeIfNeeded(u32 size, Reg regq) {
-	Reg result = regq;
-	if (size == 1) {
-		if (regq == Reg_Rcx) {
-			result = Reg_Cl;
-		} else if (regq == Reg_Rdx) {
-			result = Reg_Dl;
-		} else if (regq == Reg_Rax) {
-			result = Reg_Al;
-		} else if (regq == Reg_R8) {
-			result = Reg_R8b;
-		} else if (regq == Reg_R9) {
-			result = Reg_R9b;
-		}
-	} else if (size == 4) {
-		if (regq == Reg_Rcx) {
-			result = Reg_Ecx;
-		} else if (regq == Reg_Rdx) {
-			result = Reg_Edx;
-		} else if (regq == Reg_Rax) {
-			result = Reg_Eax;
-		} else if (regq == Reg_R8) {
-			result = Reg_R8d;
-		} else if (regq == Reg_R9) {
-			result = Reg_R9d;
-		}
-	}
-	return result;
 }
 
 void moveParamToSlot(FILE* out, VarSlots varSlots, Param* param, Reg reg) {
@@ -3152,10 +2871,18 @@ int main(int argc, char** argv) {
 	FILE* out = fopen(asmFile1.data, "w");
 	fprintf(out, "\t.text\n");
 	fprintf(out, "\t.intel_syntax noprefix\n");
-	fprintf(out, "\t.file\t\"test1.c\"\n");
+	//fprintf(out, "\t.file\t\"test1.c\"\n");
+
+	MachineProgram machineProgram = {};
+	for (FuncDef* func = visitData.funcDefs.first; func != NULL; func = func->next) {
+		MachineFunction* machineFunction = convertIRFunctionToMachineFunction(&arena, func);
+		exposeStackLocations(&arena, machineFunction);
+		writeMachineFunction(out, machineFunction);
+	}
+
 
 	for (FuncDef* func = visitData.funcDefs.first; func != NULL; func = func->next) {
-		writeFuncDef(&arena, out, func);
+		//writeFuncDef(&arena, out, func);
 	}
 
 	fclose(out);

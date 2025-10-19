@@ -37,6 +37,19 @@ Next constructs:
 
 ## New representation
 
+### Addressing modes
+
+```
+[base] 
+[disp32] 
+[base + disp8] 
+[base + disp32] 
+[base + (index * s)] 
+[base + (index * s) + disp8] 
+[base + (index * s) + disp32] 
+[(index * s) + disp32] 
+```
+
 I started thinking about changing internal data structures. Introduce new intermediate
 representation, something like AsmInstr. I think it should be easier to work with this'
 structure, because now I need to do very similar manipulations manually, like transfering

@@ -8,6 +8,8 @@
 #include <Windows.h>
 #include "typedefs.h"
 
+#define arrayCount(a) (sizeof(a)/sizeof((a)[0]))
+
 struct Arena {
 	u8* base;
 	u64 offset;
@@ -50,6 +52,12 @@ struct SingleList {
 };
 
 template <typename T>
+struct DoubleList {
+	T* first;
+	T* last;
+};
+
+template <typename T>
 void push(SingleList<T>* list, T* node) {
 	if (list->first == NULL) {
 		list->first = list->last = node;
@@ -58,6 +66,34 @@ void push(SingleList<T>* list, T* node) {
 		list->last = node;
 	}
 	node->next = NULL;
+}
+
+template <typename T>
+void doubleListPush(DoubleList<T>* list, T* node) {
+	if (list->first == NULL) {
+		list->first = list->last = node;
+		node->next = NULL;
+		node->prev = NULL;
+	} else {
+		list->last->next = node;
+		node->prev = list->last;
+		list->last = node;
+		node->next = NULL;
+	}
+}
+
+template <typename T>
+void doubleListAddFirst(DoubleList<T>* list, T* node) {
+	if (list->first == NULL) {
+		list->first = list->last = node;
+		node->next = NULL;
+		node->prev = NULL;
+	} else {
+		list->first->prev = node;
+		node->next = list->first;
+		list->first = node;
+		node->prev = NULL;
+	}
 }
 
 #define sllQueuePush(sll, elem) (((sll)->first == NULL) ?\
@@ -124,6 +160,12 @@ char* formatString(Arena* arena, const char* fmt, ...) {
 	vsnprintf(result, length, fmt, args);
 	va_end(args);
 
+	return result;
+}
+
+u32 align(u32 value, u32 alignment) {
+	u32 m1 = alignment - 1;
+	u32 result = (value + m1) & ~m1;
 	return result;
 }
 

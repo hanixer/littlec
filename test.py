@@ -68,5 +68,6 @@ if len(failed_tests) > 0:
     for test in failed_tests:
         print(test)
 
+print(f'Completed {total_count}, failed {len(failed_tests)}')
 print(f'Total test duration: {tests_duration:.2f} s')
 
