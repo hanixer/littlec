@@ -65,7 +65,7 @@ print()
 
 if len(failed_tests) > 0:
     print('Failed tests:')
-    for test in failed_tests:
+    for test in sorted(failed_tests):
         print(test)
 
 print(f'Completed {total_count}, failed {len(failed_tests)}')

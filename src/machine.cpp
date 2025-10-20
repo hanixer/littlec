@@ -10,7 +10,7 @@ MachineOperand convertOperand(Operand operand) {
 	if (operand.kind == Operand_IntLiteral) {
 		result.kind = MachineOperand_IntLiteral;
 		result.literal = operand.intValue;
-	} else if (operand.kind == Operand_Variable) {
+	} else if (operand.kind == Operand_Variable || operand.kind == Operand_TemporaryVar) {
 		result.kind = MachineOperand_Var;
 		result.var = operand.varName;
 	}
@@ -30,34 +30,59 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcD
 		if (stmt->kind == Stmt_Assignment) {
 			if (stmt->assign.op == Operator_Assignment) {
 				Instruction* movInstr = arenaPushStruct(arena, Instruction);
+				movInstr->size = stmt->size;
 				movInstr->opcode = Opcode_Mov;
+				movInstr->operandCount = 2;
 				movInstr->operands[0] = convertOperand(stmt->assign.dest);
 				movInstr->operands[1] = convertOperand(stmt->assign.operands[0]);
-				movInstr->operandCount = 2;
 				addInstruction(function, movInstr);
-			} else if (stmt->assign.op == Operator_Plus) {
+			} else if ((stmt->assign.op == Operator_Plus) 
+				|| (stmt->assign.op == Operator_Minus)
+				|| (stmt->assign.op == Operator_Div)
+				|| (stmt->assign.op == Operator_Mult)) {
+				Opcode opcode;
+				switch (stmt->assign.op) {
+					case Operator_Plus:
+						opcode = Opcode_Add;
+						break;
+					case Operator_Minus:
+						opcode = Opcode_Sub;
+						break;
+					case Operator_Mult:
+						opcode = Opcode_Imul;
+						break;
+					case Operator_Div:
+						opcode = Opcode_Idiv;
+						break;
+					default:
+						fprintf(stderr, "Unrecognized arithmetic opcode\n");
+						assert(false);
+				}
 				if (equal(stmt->assign.dest, stmt->assign.operands[0])) {
 					// Only one is enough.
 					MachineOperand dest = convertOperand(stmt->assign.dest);
 					MachineOperand other = convertOperand(stmt->assign.operands[1]);
 					Instruction* addInstr = arenaPushStruct(arena, Instruction);
-					addInstr->opcode = Opcode_Add;
+					addInstr->size = stmt->size;
+					addInstr->opcode = opcode;
+					addInstr->operandCount = 2;
 					addInstr->operands[0] = dest;
 					addInstr->operands[1] = other;
-					addInstr->operandCount = 2;
 					addInstruction(function, addInstr);
 				} else {
 					Instruction* movInstr = arenaPushStruct(arena, Instruction);
+					movInstr->size = stmt->size;
 					movInstr->opcode = Opcode_Mov;
+					movInstr->operandCount = 2;
 					movInstr->operands[0] = convertOperand(stmt->assign.dest);
 					movInstr->operands[1] = convertOperand(stmt->assign.operands[0]);
-					movInstr->operandCount = 2;
 					addInstruction(function, movInstr);
 					Instruction* addInstr = arenaPushStruct(arena, Instruction);
-					addInstr->opcode = Opcode_Add;
+					addInstr->size = stmt->size;
+					addInstr->opcode = opcode;
+					addInstr->operandCount = 2;
 					addInstr->operands[0] = movInstr->operands[0];
 					addInstr->operands[1] = convertOperand(stmt->assign.operands[1]);
-					addInstr->operandCount= 2;
 					addInstruction(function, addInstr);
 				}
 			}
@@ -65,11 +90,12 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcD
 			//funcDef->returnType
 			u32 returnTypeSize = getSizeFromType(funcDef->returnType);
 			Instruction* movInstr = arenaPushStruct(arena, Instruction);
+			movInstr->size = stmt->size;
 			movInstr->opcode = Opcode_Mov;
+			movInstr->operandCount = 2;
 			movInstr->operands[0].kind = MachineOperand_Reg;
 			movInstr->operands[0].reg = lowerRegSizeIfNeeded(returnTypeSize, Reg_Rax);
 			movInstr->operands[1] = convertOperand(stmt->ret.operand);
-			movInstr->operandCount = 2;
 			addInstruction(function, movInstr);
 		}
 	}
@@ -107,13 +133,12 @@ SizeAlignmentNNN getSizeAndAlignmentForTypeNNN(Type* type) {
 	return sizeAlign;
 }
 
-void addSlotNNN(Arena* arena, MachineFunction* func, Operand var, VarSlotKind kind) {
-	assert(var.kind == Operand_Variable || var.kind == Operand_TemporaryVar);
+void addSlotNNN(Arena* arena, MachineFunction* func, String varName, VarSlotKind kind) {
 	VarSlots* slots = &func->varSlots;
 	VarSlot* slot = arenaPushStruct(arena, VarSlot);
 	slot->kind = kind;
-	slot->var = var;
-	KeyValuePair* pair = hashmapSearch(&func->varTypeMap, var.varName);
+	slot->varName = varName;
+	KeyValuePair* pair = hashmapSearch(&func->varTypeMap, varName);
 	if (pair != 0) {
 		Type* type = (Type*)pair->value;
 		assert(type != 0);
@@ -132,12 +157,21 @@ void addSlotNNN(Arena* arena, MachineFunction* func, Operand var, VarSlotKind ki
 		slot->size = size;
 	} else {
 		TemproraryMemory temp = beginTemporaryMemory(arena);
-		String varName = stringCopy(temp.arena, var.varName);
-		fprintf(stderr, "Cannot find type of var: %s", varName.data);
+		String varNameCopy = stringCopy(temp.arena, varName);
+		fprintf(stderr, "Cannot find type of var: %s", varNameCopy.data);
 		assert(false);
 		endTemporaryMemory(temp);
 	}
-	hashmapAdd(arena, &slots->varsMap, var.varName, slot);
+	hashmapAdd(arena, &slots->varsMap, varName, slot);
+}
+
+void addSlotNNN(Arena* arena, MachineFunction* func, MachineOperand var, VarSlotKind kind) {
+	addSlotNNN(arena, func, var.var, kind);
+}
+
+void addSlotNNN(Arena* arena, MachineFunction* func, Operand var, VarSlotKind kind) {
+	assert(var.kind == Operand_Variable || var.kind == Operand_TemporaryVar);
+	addSlotNNN(arena, func, var.varName, kind);
 }
 
 void assignVarsToSlotsNNN(Arena* arena, MachineFunction* func) {
@@ -163,10 +197,11 @@ void assignVarsToSlotsNNN(Arena* arena, MachineFunction* func) {
 		addSlotNNN(arena, func, operand, VarSlot_Local);
 	}
 	for (Instruction* instr = func->instructions.first; instr != NULL; instr = instr->next) {
-		//Operand* dest = tryGetAssignedOperand(stmt);
-		//if (dest != 0 && isVarOperand(*dest)) {
-			//addSlot(arena, func, &result, *dest, VarSlot_Local);
-		//}
+		if (instr->opcode == Opcode_Mov) {
+			if (instr->operands[0].kind == MachineOperand_Var) {
+				addSlotNNN(arena, func, instr->operands[0], VarSlot_Local);
+			}
+		}
 	}
 }
 
@@ -200,6 +235,13 @@ inline MachineOperand createMemoryAddressBD(Reg base, u32 displacement) {
 			.base = base,
 			.displacement = displacement,
 		}
+	};
+}
+
+inline MachineOperand createRegOperand(Reg reg) {
+	return {
+		.kind = MachineOperand_Reg,
+		.reg = reg
 	};
 }
 
@@ -246,6 +288,74 @@ void exposeStackLocations(Arena* arena, MachineFunction* function) {
 	}
 }
 
+inline Instruction* createMove(Arena* arena, MachineOperand operand1, MachineOperand operand2) {
+	Instruction* result = arenaPushStruct(arena, Instruction);
+	result->operandCount = 2;
+	result->opcode = Opcode_Mov;
+	result->operands[0] = operand1;
+	result->operands[1] = operand2;
+	return result;
+}
+
+void fixupInstructions(Arena *arena, MachineFunction *function) {
+	for (Instruction* instr = function->instructions.first; instr != NULL; instr = instr->next) {
+		if (instr->opcode == Opcode_Imul) {
+			assert(instr->operandCount == 2);
+			MachineOperand operand1 = instr->operands[0];
+			MachineOperand operand2 = instr->operands[1];
+			Instruction* mov = createMove(arena, createRegOperand(lowerRegSizeIfNeeded(instr->size, Reg_Rax)), operand1);
+			doubleListInsertBefore(&function->instructions, instr, mov);
+			instr->operandCount = 3;
+			instr->operands[0] = mov->operands[0];
+			instr->operands[1] = mov->operands[0];
+			instr->operands[2] = operand2;
+			Instruction* mov2 = createMove(arena, operand1, mov->operands[0]);
+			doubleListInsertAfter(&function->instructions, instr, mov2);
+		} else if (instr->opcode == Opcode_Idiv) {
+			assert(instr->operandCount == 2);
+			// idiv opr1, opr2
+			// -->
+			// mov rax, opr1
+			// mov rcx, opr2
+			// cdq
+			// idiv rcx
+			// mov opr1, rax
+			MachineOperand operand1 = instr->operands[0];
+			MachineOperand operand2 = instr->operands[1];
+			MachineOperand rax = createRegOperand(lowerRegSizeIfNeeded(instr->size, Reg_Rax));
+			MachineOperand rcx = createRegOperand(lowerRegSizeIfNeeded(instr->size, Reg_Rcx));
+			Instruction* mov1 = createMove(arena, rax, operand1);
+			doubleListInsertBefore(&function->instructions, instr, mov1);
+			Instruction* mov2 = createMove(arena, rcx, operand2);
+			doubleListInsertBefore(&function->instructions, instr, mov2);
+			Instruction* cdq = arenaPushStruct(arena, Instruction);
+			cdq->opcode = Opcode_Cdq;
+			doubleListInsertBefore(&function->instructions, instr, cdq);
+			instr->operandCount = 1;
+			instr->operands[0] = rcx;
+			Instruction* mov3 = createMove(arena, operand1, rax);
+			doubleListInsertAfter(&function->instructions, instr, mov3);
+		} else if (instr->operandCount == 2 
+			&& instr->operands[0].kind == MachineOperand_Memory 
+			&& instr->operands[1].kind == MachineOperand_Memory) {
+			// mov mem1, mem2
+			// -->
+			// mov rax, mem2
+			// mov mem1, rax
+			// -------------
+			// add mem1, mem2
+			// -->
+			// mov rax, mem2
+			// add mem1, rax
+			MachineOperand dest = instr->operands[0];
+			MachineOperand source = instr->operands[1];
+			Instruction* mov = createMove(arena, createRegOperand(lowerRegSizeIfNeeded(instr->size, Reg_Rax)), source);
+			doubleListInsertBefore(&function->instructions, instr, mov);
+			instr->operands[1] = mov->operands[0];
+		}
+	}
+}
+
 void addMachineFunction(MachineProgram* program, MachineFunction* function) {
 	push(&program->functions, function);
 }
@@ -284,6 +394,8 @@ char* getOpcodeString(Opcode opcode) {
 		return "jumpGreater";
 	case Opcode_JumpGreaterEq:
 		return "jumpGreaterEq";
+	case Opcode_Cdq:
+		return "cdq";
 	case Opcode_Label:
 		fprintf(stderr, "Trying to get opcode for label - impossible\n");
 		assert(false);

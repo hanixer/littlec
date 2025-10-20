@@ -2877,6 +2877,7 @@ int main(int argc, char** argv) {
 	for (FuncDef* func = visitData.funcDefs.first; func != NULL; func = func->next) {
 		MachineFunction* machineFunction = convertIRFunctionToMachineFunction(&arena, func);
 		exposeStackLocations(&arena, machineFunction);
+		fixupInstructions(&arena, machineFunction);
 		writeMachineFunction(out, machineFunction);
 	}
 

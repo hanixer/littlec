@@ -40,8 +40,6 @@ struct MachineOperand {
 	};
 };
 
-// base [ + displacement ] + [scaled index * {1, 2, 4, 8}]
-
 enum Opcode {
 	Opcode_Label,
 	Opcode_Mov,
@@ -60,6 +58,7 @@ enum Opcode {
 	Opcode_JumpLessEq,
 	Opcode_JumpGreater,
 	Opcode_JumpGreaterEq,
+	Opcode_Cdq,
 };
 
 struct Instruction {
@@ -68,6 +67,7 @@ struct Instruction {
 	u32 operandCount;
     u32 labelNum;
     String funcName;
+	u32 size;
     Instruction* next;
     Instruction* prev;
 };
@@ -86,7 +86,8 @@ enum VarSlotKind {
 struct VarSlot {
 	VarSlot* next;
 	Type* type;
-	Operand var;
+	Operand var; // TODO: remove this field.
+	String varName;
 	u32 index;
 	VarSlotKind kind;
 	u32 offset;
@@ -126,5 +127,7 @@ void addMachineFunction(Arena* arena, MachineProgram* program, MachineFunction* 
 void writeMachineFunction(FILE* out, MachineFunction* function);
 
 void exposeStackLocations(Arena* arena, MachineFunction* function);
+
+void fixupInstructions(Arena* arena, MachineFunction* function);
 
 #endif

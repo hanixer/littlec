@@ -96,6 +96,34 @@ void doubleListAddFirst(DoubleList<T>* list, T* node) {
 	}
 }
 
+// Inserts a node after the specified node.
+template <typename T>
+void doubleListInsertAfter(DoubleList<T>* list, T* target, T* newNode) {
+	if (target->next != NULL) {
+		target->next->prev = newNode;
+	}
+	if (list->last == target) {
+		list->last = newNode;
+	}
+	newNode->prev = target;
+	newNode->next = target->next;
+	target->next = newNode;
+}
+
+// Inserts a node before the specified node.
+template <typename T>
+void doubleListInsertBefore(DoubleList<T>* list, T* target, T* newNode) {
+	if (target->prev != NULL) {
+		target->prev->next = newNode;
+	}
+	if (list->first == target) {
+		list->first = newNode;
+	}
+	newNode->prev = target->prev;
+	newNode->next = target;
+	target->prev = newNode;
+}
+
 #define sllQueuePush(sll, elem) (((sll)->first == NULL) ?\
 	(sll)->first = (sll)->last = elem, (elem)->next = NULL : \
 	(sll)->last->next = (elem), (sll)->last = (elem), (elem)->next = NULL)
