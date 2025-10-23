@@ -21,6 +21,59 @@ void addInstruction(MachineFunction* function, Instruction* instr) {
 	doubleListPush(&function->instructions, instr);
 }
 
+bool isJump(StmtKind kind) {
+	switch (kind) {
+		case Stmt_Jump:
+		case Stmt_JumpEq:
+		case Stmt_JumpNotEq:
+		case Stmt_JumpLess:
+		case Stmt_JumpLessEq:
+		case Stmt_JumpGreater:
+		case Stmt_JumpGreaterEq:
+			return true;
+		default:
+			return false;
+	}
+}
+
+bool isJump(Opcode opcode) {
+	switch (opcode) {
+		case Opcode_Jmp:
+		case Opcode_Je:
+		case Opcode_Jne:
+		case Opcode_Jl:
+		case Opcode_Jle:
+		case Opcode_Jg:
+		case Opcode_Jge:
+			return true;
+		default:
+			return false;
+	}
+}
+
+Opcode convertJumpOpcode(StmtKind kind) {
+	switch (kind) {
+		case Stmt_Jump:
+			return Opcode_Jmp;
+		case Stmt_JumpEq:
+			return Opcode_Je;
+		case Stmt_JumpNotEq:
+			return Opcode_Jne;
+		case Stmt_JumpLess:
+			return Opcode_Jl;
+		case Stmt_JumpLessEq:
+			return Opcode_Jle;
+		case Stmt_JumpGreater:
+			return Opcode_Jg;
+		case Stmt_JumpGreaterEq:
+			return Opcode_Jge;
+		default:
+			fprintf(stderr, "Unrecognized jump kind\n");
+			assert(false);
+			return Opcode_Label;
+	}
+}
+
 MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcDef) {
 	MachineFunction* function = arenaPushStruct(arena, MachineFunction);
 	function->name = funcDef->signature.name;
@@ -85,9 +138,24 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcD
 					addInstr->operands[1] = convertOperand(stmt->assign.operands[1]);
 					addInstruction(function, addInstr);
 				}
+			} else if (stmt->assign.op == Operator_Equal) {
+				assert(false); // TODO: implement this.
 			}
+		} else if (stmt->kind == Stmt_Compare) {
+			Instruction* cmp = arenaPushStruct(arena, Instruction);
+			cmp->size = stmt->size;
+			cmp->opcode = Opcode_Cmp;
+			cmp->operandCount = 2;
+			cmp->operands[0] = convertOperand(stmt->cmp.operands[0]);
+			cmp->operands[1] = convertOperand(stmt->cmp.operands[1]);
+			addInstruction(function, cmp);
+		} else if (isJump(stmt->kind)) {
+			Instruction* jump = arenaPushStruct(arena, Instruction);
+			jump->opcode = convertJumpOpcode(stmt->kind);
+			jump->operandCount = 0;
+			jump->labelNum = stmt->jump.labelNum;
+			addInstruction(function, jump);
 		} else if (stmt->kind == Stmt_Return) {
-			//funcDef->returnType
 			u32 returnTypeSize = getSizeFromType(funcDef->returnType);
 			Instruction* movInstr = arenaPushStruct(arena, Instruction);
 			movInstr->size = stmt->size;
@@ -97,6 +165,15 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcD
 			movInstr->operands[0].reg = lowerRegSizeIfNeeded(returnTypeSize, Reg_Rax);
 			movInstr->operands[1] = convertOperand(stmt->ret.operand);
 			addInstruction(function, movInstr);
+		} else if (stmt->kind == Stmt_Label) {
+			Instruction* label = arenaPushStruct(arena, Instruction);
+			label->opcode = Opcode_Label;
+			label->labelNum = stmt->label.labelNum;
+			addInstruction(function, label);
+		} else {
+			fprintf(stderr, "Unrecognized statement kind = %d\n", stmt->kind);
+			assert(false);
+			break;
 		}
 	}
 	return function;
@@ -165,11 +242,11 @@ void addSlotNNN(Arena* arena, MachineFunction* func, String varName, VarSlotKind
 	hashmapAdd(arena, &slots->varsMap, varName, slot);
 }
 
-void addSlotNNN(Arena* arena, MachineFunction* func, MachineOperand var, VarSlotKind kind) {
+inline void addSlotNNN(Arena* arena, MachineFunction* func, MachineOperand var, VarSlotKind kind) {
 	addSlotNNN(arena, func, var.var, kind);
 }
 
-void addSlotNNN(Arena* arena, MachineFunction* func, Operand var, VarSlotKind kind) {
+inline void addSlotNNN(Arena* arena, MachineFunction* func, Operand var, VarSlotKind kind) {
 	assert(var.kind == Operand_Variable || var.kind == Operand_TemporaryVar);
 	addSlotNNN(arena, func, var.varName, kind);
 }
@@ -380,22 +457,24 @@ char* getOpcodeString(Opcode opcode) {
 		return "push";
 	case Opcode_Pop:
 		return "pop";
-	case Opcode_Jump:
-		return "jump";
-	case Opcode_JumpEq:
-		return "jumpEq";
-	case Opcode_JumpNotEq:
-		return "jumpNotEq";
-	case Opcode_JumpLess:
-		return "jumpLess";
-	case Opcode_JumpLessEq:
-		return "jumpLessEq";
-	case Opcode_JumpGreater:
-		return "jumpGreater";
-	case Opcode_JumpGreaterEq:
-		return "jumpGreaterEq";
+	case Opcode_Jmp:
+		return "jmp";
+	case Opcode_Je:
+		return "je";
+	case Opcode_Jne:
+		return "jne";
+	case Opcode_Jl:
+		return "jl";
+	case Opcode_Jle:
+		return "jle";
+	case Opcode_Jg:
+		return "jg";
+	case Opcode_Jge:
+		return "jge";
 	case Opcode_Cdq:
 		return "cdq";
+	case Opcode_Cmp:
+		return "cmp";
 	case Opcode_Label:
 		fprintf(stderr, "Trying to get opcode for label - impossible\n");
 		assert(false);
@@ -426,12 +505,14 @@ void writeOperand(FILE* out, MachineOperand operand) {
 void writeMachineInstruction(FILE* out, Instruction* instr) {
 	Opcode opcode = instr->opcode;
 	if (opcode == Opcode_Label) {
-		fprintf(out, "%d:\n", instr->labelNum);
+		fprintf(out, ".L%d:\n", instr->labelNum);
 	} else if (opcode == Opcode_Call) {
 		TemproraryMemory temp = beginScratchArena();
 		char* funcName = stringToCString(temp.arena, instr->funcName);
 		fprintf(out, "\tcall\t%s\n", funcName);
 		endScratchArena(temp);
+	} else if (isJump(instr->opcode)) {
+		fprintf(out, "\t%s\t.L%d\n", getOpcodeString(instr->opcode), instr->labelNum);
 	} else {
 		char* opcodeStr = getOpcodeString(instr->opcode);
 		fprintf(out, "\t%s\t", opcodeStr);

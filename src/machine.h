@@ -51,14 +51,15 @@ enum Opcode {
 	Opcode_Lea,
 	Opcode_Push,
 	Opcode_Pop,
-	Opcode_Jump,
-	Opcode_JumpEq,
-	Opcode_JumpNotEq,
-	Opcode_JumpLess,
-	Opcode_JumpLessEq,
-	Opcode_JumpGreater,
-	Opcode_JumpGreaterEq,
+	Opcode_Jmp,
+	Opcode_Je,
+	Opcode_Jne,
+	Opcode_Jl,
+	Opcode_Jle,
+	Opcode_Jg,
+	Opcode_Jge,
 	Opcode_Cdq,
+	Opcode_Cmp,
 };
 
 struct Instruction {
