@@ -4,11 +4,29 @@
 #include "memory.h"
 #include "strings.h"
 
-MachineOperand createRegisterOperand(Reg reg) {
-	MachineOperand result;
-	result.kind = MachineOperand_Reg;
-	result.reg = reg;
-	return result;
+inline MachineOperand createMemoryAddressBD(Reg base, u32 displacement) {
+	return {
+		.kind = MachineOperand_Memory,
+		.mem = {
+			.mode = AddressMode_BaseDisp,
+			.base = base,
+			.displacement = displacement,
+		}
+	};
+}
+
+inline MachineOperand createRegOperand(Reg reg) {
+	return {
+		.kind = MachineOperand_Reg,
+		.reg = reg
+	};
+}
+
+inline MachineOperand createIntLiteralOperand(i32 literal) {
+	return {
+		.kind = MachineOperand_IntLiteral,
+		.literal = literal
+	};
 }
 
 MachineOperand convertOperand(Operand operand) {
@@ -19,6 +37,12 @@ MachineOperand convertOperand(Operand operand) {
 	} else if (operand.kind == Operand_Variable || operand.kind == Operand_TemporaryVar) {
 		result.kind = MachineOperand_Var;
 		result.var = operand.varName;
+	} else if (operand.kind == Operand_Reg) {
+		result.kind = MachineOperand_Reg;
+		result.reg = operand.reg;
+	} else {
+		fprintf(stderr, "convertOperand(): invalid operand kind %d\n", operand.kind);
+		assert(false);
 	}
 	return result;
 }
@@ -179,7 +203,8 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcD
 					addInstr->operands[1] = convertOperand(stmt->assign.operands[1]);
 					addInstruction(function, addInstr);
 				}
-			} else if (isCompareOp(stmt->assign.op)) {
+			} else if (isCompareOp(stmt->assign.op) || (stmt->assign.op == Operator_LogicalNot)) {
+				// Here we handle both comparison operaations and logical not.
 			    // mov eax, operand1
 				// cmp eax, operand2
 				// setl al
@@ -187,26 +212,35 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcD
 				// mov dest, eax
 				//Instruction* mov234 = createInstructionSize2op(arena, Opcode_Mov, stmt->size, convertOperand(stmt->assign.dest), convertOperand(stmt->assign.operands[0]));
 				// TODO: Can we use a generic register RAX and then correct the size?
-				Opcode setOpcode = convertCompareOp(stmt->assign.op);
+				MachineOperand operand1 = convertOperand(stmt->assign.operands[0]);
+				MachineOperand operand2;
+				Opcode setOpcode;
+				if (stmt->assign.op == Operator_LogicalNot) {
+					operand2 = createIntLiteralOperand(0);
+					setOpcode = Opcode_Sete;
+				} else {
+					operand2 = convertOperand(stmt->assign.operands[1]);
+					setOpcode = convertCompareOp(stmt->assign.op);
+				}
 				Instruction* mov = arenaPushStruct(arena, Instruction);
 				mov->size = stmt->size;
 				mov->opcode = Opcode_Mov;
 				mov->operandCount = 2;
-				mov->operands[0] = createRegisterOperand(lowerRegSizeIfNeeded(stmt->size, Reg_Rax));
-				mov->operands[1] = convertOperand(stmt->assign.operands[0]);
+				mov->operands[0] = createRegOperand(lowerRegSizeIfNeeded(stmt->size, Reg_Rax));
+				mov->operands[1] = operand1;
 				addInstruction(function, mov);
 				Instruction* cmp = arenaPushStruct(arena, Instruction);
 				cmp->size = stmt->size;
 				cmp->opcode = Opcode_Cmp;
 				cmp->operandCount = 2;
 				cmp->operands[0] = mov->operands[0];
-				cmp->operands[1] = convertOperand(stmt->assign.operands[1]);
+				cmp->operands[1] = operand2;
 				addInstruction(function, cmp);
 				Instruction* set = arenaPushStruct(arena, Instruction);
 				set->size = stmt->size;
 				set->opcode = setOpcode;
 				set->operandCount = 1;
-				set->operands[0] = createRegisterOperand(Reg_Al);
+				set->operands[0] = createRegOperand(Reg_Al);
 				addInstruction(function, set);
 				Instruction* movzx = arenaPushStruct(arena, Instruction);
 				movzx->size = stmt->size;
@@ -224,6 +258,9 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcD
 				addInstruction(function, lastMov);
 			} else if (stmt->assign.op == Operator_Equal) {
 				assert(false); // TODO: implement this.
+			} else {
+				fprintf(stderr, "Unimplemented assignment operator %d\n", stmt->assign.op);
+				assert(false);
 			}
 		} else if (stmt->kind == Stmt_Compare) {
 			Instruction* cmp = arenaPushStruct(arena, Instruction);
@@ -254,6 +291,15 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcD
 			label->opcode = Opcode_Label;
 			label->labelNum = stmt->label.labelNum;
 			addInstruction(function, label);
+		} else if (stmt->kind == Stmt_MoveZeroExtend) {
+			// TODO: currently, this statement is used for logical AND (maybe for OR too). This instruction should not appear in the IR, only in machine code. We would need to move logical AND generation to this file instead. Or create some cross platform operation for "move zero extend".
+			Instruction* movzx = arenaPushStruct(arena, Instruction);
+			movzx->size = stmt->size;
+			movzx->opcode = Opcode_Movzx;
+			movzx->operandCount = 2;
+			movzx->operands[0] = convertOperand(stmt->assign.dest);
+			movzx->operands[1] = convertOperand(stmt->assign.operands[0]);
+			addInstruction(function, movzx);
 		} else {
 			fprintf(stderr, "Unrecognized statement kind = %d\n", stmt->kind);
 			assert(false);
@@ -386,24 +432,6 @@ VarSlot* getVarSlotNNN(VarSlots varSlots, MachineOperand var) {
 		result = (VarSlot*)pair->value;
 	}
 	return result;
-}
-
-inline MachineOperand createMemoryAddressBD(Reg base, u32 displacement) {
-	return {
-		.kind = MachineOperand_Memory,
-		.mem = {
-			.mode = AddressMode_BaseDisp,
-			.base = base,
-			.displacement = displacement,
-		}
-	};
-}
-
-inline MachineOperand createRegOperand(Reg reg) {
-	return {
-		.kind = MachineOperand_Reg,
-		.reg = reg
-	};
 }
 
 void exposeStackLocations(Arena* arena, MachineFunction* function) {
