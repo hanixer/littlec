@@ -535,7 +535,7 @@ void visitCondition(VisitData* data, TSNode node, bool jumpOnTrue, LabelInfo* th
 		} else {
 			visitSimpleCondition(data, node, jumpOnTrue, thenLabel, elseLabel);
 		}
-	} else if ((ts_node_symbol(node) == sym_unary_expression) && 
+	} else if ((ts_node_symbol(node) == sym_unary_expression) &&
 		       (ts_node_symbol(ts_node_child(node, 0)) == anon_sym_BANG)) {
 		// Negation.
 		visitCondition(data, ts_node_child(node, 1), !jumpOnTrue, elseLabel, thenLabel);
@@ -571,7 +571,7 @@ void printTypeMap(Arena* arena, FuncDef* func) {
 i32 parseIntLiteral(VisitData* data, TSNode node) {
 	u32 start = pointToFlatIndex(data->sourceCodeData.lineTable, ts_node_start_point(node));
 	u32 end = pointToFlatIndex(data->sourceCodeData.lineTable, ts_node_end_point(node));
-	String s = stringFromRange(data->sourceCodeData.source, start, end); 
+	String s = stringFromRange(data->sourceCodeData.source, start, end);
 	i32 literal = parseI32(s);
 	return literal;
 }
@@ -689,7 +689,7 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 			Operand left = visitExpr(data, ts_node_child(node, 0));
 			left = saveToVarIfLiteral(data, left);
 			addStmt(data, createCompareToConstant(data, left, 0));
-			u32 falseLabelNum = nextLabelNum(data); 
+			u32 falseLabelNum = nextLabelNum(data);
 			addStmt(data, createJump(data, Stmt_JumpEq, falseLabelNum));
 			Operand right = visitExpr(data, ts_node_child(node, 2));
 			right = saveToVarIfLiteral(data, right);
@@ -796,8 +796,8 @@ Operand visitExpr(VisitData* data, TSNode node, Operand* resultVar) {
 				resultType = leftType;
 			} else if (leftType->kind == Type_Array && rightType->kind == Type_Int) {
 				resultType = createPointerType(data, leftType->array.element);
-			} else if (op == Operator_Minus && 
-				leftType->kind == Type_Pointer && 
+			} else if (op == Operator_Minus &&
+				leftType->kind == Type_Pointer &&
 				(rightType->kind == Type_Pointer || rightType->kind == Type_Array)) {
 				resultType = createIntType(data);
 			} else {
@@ -1394,7 +1394,7 @@ void visitFunc(VisitData* data, TSNode node) {
 			if (ts_node_symbol(paramDeclarator) == sym_pointer_declarator) {
 				paramType = createPointerType(data, paramType);
 			}
-			
+
 			paramDeclarator = ts_node_child_by_field_id(paramDeclarator, field_declarator);
 		}
 		Param* param = arenaPushStruct(data->arena, Param);
@@ -1940,7 +1940,7 @@ void passStackArgument(FILE* out, VarSlots varSlots, CallArg* arg, u32 slotIndex
 	}
 }
 
-void writeAddOrSubAddress(FILE* out, VarSlots varSlots, const char* opStr, 
+void writeAddOrSubAddress(FILE* out, VarSlots varSlots, const char* opStr,
 						  Type* type, Operand dest, Operand base, Operand index) {
 	if (isVarOperand(index)) {
 		writeInstruction2Operands(out, varSlots, "movsxd", Reg_Rcx, index);
@@ -1996,7 +1996,7 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 		varSlots.bytesInFrame += (maxArgs - 4) * 8;
 	}
 	varSlots.bytesInFrame += align(varSlots.lastOffset, 8);
-	
+
 	fprintf(out, "\tsub\trsp, %d\n", varSlots.bytesInFrame);
 	// Move parameters to slots.
 	//		5th+ 	4th 	3rd 	2nd 	1st
@@ -2132,9 +2132,9 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 					equal(stmt->assign.dest, stmt->assign.operands[0])) {
 					// Optimize the case where we change a variable by a constant.
 					writeInstruction2Operands(out, varSlots, opString, stmt->assign.dest, stmt->assign.operands[1]);
-				} else if (stmt->assign.op == Operator_Mult && 
-					stmt->size == 1 && 
-					isVarOperand(stmt->assign.operands[0]) && 
+				} else if (stmt->assign.op == Operator_Mult &&
+					stmt->size == 1 &&
+					isVarOperand(stmt->assign.operands[0]) &&
 					stmt->assign.operands[1].kind == Operand_IntLiteral) {
 					writeInstruction2Operands(out, varSlots, "movsx", Reg_Eax, stmt->assign.operands[0]);
 					fprintf(out, "\timul\teax, eax, ");
@@ -2215,13 +2215,13 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 				// movxsd rcx, dword ptr [rsp + indexOffset]
 				// mov eax, dword ptr [rsp + arrOffset + 4 * rcx]
 				if (stmt->loadArr.index.kind == Operand_IntLiteral) {
-					fprintf(out, "\tmov\t%s, %s ptr [rsp + %u + %u * %u]\n", 
+					fprintf(out, "\tmov\t%s, %s ptr [rsp + %u + %u * %u]\n",
 						regStr, wordStr, baseOffset, stmt->size, stmt->loadArr.index.intValue);
 				} else {
 					SizeAndOffset indexOff = getRspOffsetAndSizeForVar(varSlots, stmt->loadArr.index, false);
 					fprintf(out, "\tmovsxd\trcx, ");
 					writeOperand(out, stmt->loadArr.index, varSlots, true);
-					fprintf(out, "\tmov\t%s, %s ptr [rsp + %u + %u * rcx]\n", 
+					fprintf(out, "\tmov\t%s, %s ptr [rsp + %u + %u * rcx]\n",
 						regStr, wordStr, baseOffset, stmt->size);
 				}
 			} else {
@@ -2235,13 +2235,13 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 				// mov eax, dword ptr [rdx + 4 * rcx]
 				fprintf(out, "\tmov\trdx, qword ptr [rsp + %u]\n", baseOffset);
 				if (stmt->loadArr.index.kind == Operand_IntLiteral) {
-					fprintf(out, "\tmov\t%s, %s ptr [rdx + %u * %u]\n", 
+					fprintf(out, "\tmov\t%s, %s ptr [rdx + %u * %u]\n",
 						regStr, wordStr, stmt->size, stmt->loadArr.index.intValue);
 				} else {
 					SizeAndOffset indexOff = getRspOffsetAndSizeForVar(varSlots, stmt->loadArr.index, false);
 					fprintf(out, "\tmovsxd\trcx, ");
 					writeOperand(out, stmt->loadArr.index, varSlots, true);
-					fprintf(out, "\tmov\t%s, %s ptr [rdx + %u * rcx]\n", 
+					fprintf(out, "\tmov\t%s, %s ptr [rdx + %u * rcx]\n",
 						regStr, wordStr, stmt->size);
 				}
 			}
@@ -2871,7 +2871,6 @@ int main(int argc, char** argv) {
 	FILE* out = fopen(asmFile1.data, "w");
 	fprintf(out, "\t.text\n");
 	fprintf(out, "\t.intel_syntax noprefix\n");
-	//fprintf(out, "\t.file\t\"test1.c\"\n");
 
 	MachineProgram machineProgram = {};
 	for (FuncDef* func = visitData.funcDefs.first; func != NULL; func = func->next) {
@@ -2881,10 +2880,6 @@ int main(int argc, char** argv) {
 		writeMachineFunction(out, machineFunction);
 	}
 
-
-	for (FuncDef* func = visitData.funcDefs.first; func != NULL; func = func->next) {
-		//writeFuncDef(&arena, out, func);
-	}
 
 	fclose(out);
 

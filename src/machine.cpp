@@ -4,6 +4,12 @@
 #include "memory.h"
 #include "strings.h"
 
+MachineOperand createRegisterOperand(Reg reg) {
+	MachineOperand result;
+	result.kind = MachineOperand_Reg;
+	result.reg = reg;
+	return result;
+}
 
 MachineOperand convertOperand(Operand operand) {
 	MachineOperand result;
@@ -74,6 +80,41 @@ Opcode convertJumpOpcode(StmtKind kind) {
 	}
 }
 
+bool isCompareOp(Operator op) {
+	switch (op) {
+		case Operator_Equal:
+		case Operator_NotEqual:
+		case Operator_Less:
+		case Operator_LessEqual:
+		case Operator_Greater:
+		case Operator_GreaterEqual:
+			return true;
+		default:
+			return false;
+	}
+}
+
+Opcode convertCompareOp(Operator op) {
+	switch (op) {
+		case Operator_Equal:
+			return Opcode_Sete;
+		case Operator_NotEqual:
+			return Opcode_Setne;
+		case Operator_Less:
+			return Opcode_Setl;
+		case Operator_LessEqual:
+			return Opcode_Setle;
+		case Operator_Greater:
+			return Opcode_Setg;
+		case Operator_GreaterEqual:
+			return Opcode_Setge;
+		default:
+			fprintf(stderr, "Unrecognized compare operator %d\n", op);
+			assert(false);
+			return Opcode_Setl;
+	}
+}
+
 MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcDef) {
 	MachineFunction* function = arenaPushStruct(arena, MachineFunction);
 	function->name = funcDef->signature.name;
@@ -89,7 +130,7 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcD
 				movInstr->operands[0] = convertOperand(stmt->assign.dest);
 				movInstr->operands[1] = convertOperand(stmt->assign.operands[0]);
 				addInstruction(function, movInstr);
-			} else if ((stmt->assign.op == Operator_Plus) 
+			} else if ((stmt->assign.op == Operator_Plus)
 				|| (stmt->assign.op == Operator_Minus)
 				|| (stmt->assign.op == Operator_Div)
 				|| (stmt->assign.op == Operator_Mult)) {
@@ -138,6 +179,49 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcD
 					addInstr->operands[1] = convertOperand(stmt->assign.operands[1]);
 					addInstruction(function, addInstr);
 				}
+			} else if (isCompareOp(stmt->assign.op)) {
+			    // mov eax, operand1
+				// cmp eax, operand2
+				// setl al
+				// movzx eax, al
+				// mov dest, eax
+				//Instruction* mov234 = createInstructionSize2op(arena, Opcode_Mov, stmt->size, convertOperand(stmt->assign.dest), convertOperand(stmt->assign.operands[0]));
+				// TODO: Can we use a generic register RAX and then correct the size?
+				Opcode setOpcode = convertCompareOp(stmt->assign.op);
+				Instruction* mov = arenaPushStruct(arena, Instruction);
+				mov->size = stmt->size;
+				mov->opcode = Opcode_Mov;
+				mov->operandCount = 2;
+				mov->operands[0] = createRegisterOperand(lowerRegSizeIfNeeded(stmt->size, Reg_Rax));
+				mov->operands[1] = convertOperand(stmt->assign.operands[0]);
+				addInstruction(function, mov);
+				Instruction* cmp = arenaPushStruct(arena, Instruction);
+				cmp->size = stmt->size;
+				cmp->opcode = Opcode_Cmp;
+				cmp->operandCount = 2;
+				cmp->operands[0] = mov->operands[0];
+				cmp->operands[1] = convertOperand(stmt->assign.operands[1]);
+				addInstruction(function, cmp);
+				Instruction* set = arenaPushStruct(arena, Instruction);
+				set->size = stmt->size;
+				set->opcode = setOpcode;
+				set->operandCount = 1;
+				set->operands[0] = createRegisterOperand(Reg_Al);
+				addInstruction(function, set);
+				Instruction* movzx = arenaPushStruct(arena, Instruction);
+				movzx->size = stmt->size;
+				movzx->opcode = Opcode_Movzx;
+				movzx->operandCount = 2;
+				movzx->operands[0] = mov->operands[0];
+				movzx->operands[1] = set->operands[0];
+				addInstruction(function, movzx);
+				Instruction* lastMov = arenaPushStruct(arena, Instruction);
+				lastMov->size = stmt->size;
+				lastMov->opcode = Opcode_Mov;
+				lastMov->operandCount = 2;
+				lastMov->operands[0] = convertOperand(stmt->assign.dest);
+				lastMov->operands[1] = movzx->operands[0];
+				addInstruction(function, lastMov);
 			} else if (stmt->assign.op == Operator_Equal) {
 				assert(false); // TODO: implement this.
 			}
@@ -345,7 +429,7 @@ void exposeStackLocations(Arena* arena, MachineFunction* function) {
 					u32 offset = getRspOffsetForVarNNN(function->varSlots, slot);
 					instr->operands[operandIndex] = createMemoryAddressBD(Reg_Rsp, offset);
 				} else {
-					fprintf(stderr, "Cannot find a slot for var");
+					fprintf(stderr, "Cannot find a slot for var %s\n", instr->operands[operandIndex].var.data);
 					assert(false);
 				}
 			}
@@ -412,8 +496,8 @@ void fixupInstructions(Arena *arena, MachineFunction *function) {
 			instr->operands[0] = rcx;
 			Instruction* mov3 = createMove(arena, operand1, rax);
 			doubleListInsertAfter(&function->instructions, instr, mov3);
-		} else if (instr->operandCount == 2 
-			&& instr->operands[0].kind == MachineOperand_Memory 
+		} else if (instr->operandCount == 2
+			&& instr->operands[0].kind == MachineOperand_Memory
 			&& instr->operands[1].kind == MachineOperand_Memory) {
 			// mov mem1, mem2
 			// -->
@@ -441,6 +525,8 @@ char* getOpcodeString(Opcode opcode) {
 	switch (opcode) {
 	case Opcode_Mov:
 		return "mov";
+	case Opcode_Movzx:
+		return "movzx";
 	case Opcode_Call:
 		return "call";
 	case Opcode_Add:
@@ -475,6 +561,18 @@ char* getOpcodeString(Opcode opcode) {
 		return "cdq";
 	case Opcode_Cmp:
 		return "cmp";
+	case Opcode_Setl:
+		return "setl";
+	case Opcode_Setg:
+		return "setg";
+	case Opcode_Setle:
+		return "setle";
+	case Opcode_Setge:
+		return "setge";
+	case Opcode_Sete:
+		return "sete";
+	case Opcode_Setne:
+		return "setne";
 	case Opcode_Label:
 		fprintf(stderr, "Trying to get opcode for label - impossible\n");
 		assert(false);
@@ -537,4 +635,3 @@ void writeMachineFunction(FILE* out, MachineFunction* function) {
 	fprintf(out, "\tret\n\n");
 	endScratchArena(temp);
 }
-

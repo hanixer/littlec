@@ -43,6 +43,7 @@ struct MachineOperand {
 enum Opcode {
 	Opcode_Label,
 	Opcode_Mov,
+	Opcode_Movzx,
 	Opcode_Call,
 	Opcode_Add,
 	Opcode_Sub,
@@ -60,6 +61,12 @@ enum Opcode {
 	Opcode_Jge,
 	Opcode_Cdq,
 	Opcode_Cmp,
+	Opcode_Setl,
+	Opcode_Setg,
+	Opcode_Setle,
+	Opcode_Setge,
+	Opcode_Sete,
+	Opcode_Setne,
 };
 
 struct Instruction {
