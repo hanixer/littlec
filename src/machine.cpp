@@ -4,6 +4,11 @@
 #include "memory.h"
 #include "strings.h"
 
+struct SizeAlignmentNNN {
+	u32 size;
+	u32 alignment;
+};
+
 inline MachineOperand createMemoryAddressBD(Reg base, u32 displacement) {
 	return {
 		.kind = MachineOperand_Memory,
@@ -19,6 +24,13 @@ inline MachineOperand createRegOperand(Reg reg) {
 	return {
 		.kind = MachineOperand_Reg,
 		.reg = reg
+	};
+}
+
+inline MachineOperand createRegOperand(u32 size, Reg reg) {
+	return {
+		.kind = MachineOperand_Reg,
+		.reg = lowerRegSizeIfNeeded(size, reg)
 	};
 }
 
@@ -45,6 +57,47 @@ MachineOperand convertOperand(Operand operand) {
 		assert(false);
 	}
 	return result;
+}
+
+inline Instruction* createMove(Arena* arena, MachineOperand operand1, MachineOperand operand2) {
+	Instruction* result = arenaPushStruct(arena, Instruction);
+	result->operandCount = 2;
+	result->opcode = Opcode_Mov;
+	result->operands[0] = operand1;
+	result->operands[1] = operand2;
+	return result;
+}
+
+Type* getTypeForVar(MachineFunction* func, String varName) {
+	KeyValuePair* pair = hashmapSearch(&func->varTypeMap, varName);
+	if (pair != NULL) {
+		Type* type = (Type*)pair->value;
+		return type;
+	}
+	return NULL;
+}
+
+SizeAlignmentNNN getSizeAndAlignmentForTypeNNN(Type* type) {
+	SizeAlignmentNNN sizeAlign;
+	if (type->kind == Type_Char) {
+		sizeAlign.size = 1;
+		sizeAlign.alignment = 1;
+	} else if (type->kind == Type_Int) {
+		sizeAlign.size = 4;
+		sizeAlign.alignment = 4;
+	} else if (type->kind == Type_Int64) {
+		sizeAlign.size = 8;
+		sizeAlign.alignment = 8;
+	} else if (type->kind == Type_Array) {
+		SizeAlignmentNNN elementSizeAlign = getSizeAndAlignmentForTypeNNN(type->array.element);
+		sizeAlign.size = elementSizeAlign.size * type->array.size;
+		sizeAlign.alignment = elementSizeAlign.alignment;
+	} else {
+		assert(type->kind == Type_Pointer);
+		sizeAlign.size = 8;
+		sizeAlign.alignment = 8;
+	}
+	return sizeAlign;
 }
 
 void addInstruction(MachineFunction* function, Instruction* instr) {
@@ -139,11 +192,56 @@ Opcode convertCompareOp(Operator op) {
 	}
 }
 
+void passStackArgumentNNN(Arena* arena, MachineFunction* func, MachineOperand arg, u32 argIndex) {
+	MachineOperand stackOperand = createMemoryAddressBD(Reg_Rsp, argIndex * 8);
+	if (arg.kind == MachineOperand_Var) {
+		Type* type = getTypeForVar(func, arg.var);
+		assert(type != NULL);
+		if (type->kind == Type_Array) {
+			fprintf(stderr, "Array types are not supported yet for call argument passing");
+			assert(false);
+		} else {
+			SizeAlignmentNNN sizeAlignment = getSizeAndAlignmentForTypeNNN(type);
+			u32 argSize = sizeAlignment.size;
+			MachineOperand raxOperand = createRegOperand(argSize, Reg_Rax);
+			// We don't need an intermediate move here.
+			Instruction* instr = createMove(arena, stackOperand, arg);
+			instr->size = argSize;
+			addInstruction(func, instr);
+		}
+	} else {
+		Instruction* instr = createMove(arena, stackOperand, arg);
+		addInstruction(func, instr);
+	}
+}
+
 MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcDef) {
+	static int KUKU = 1;
 	MachineFunction* function = arenaPushStruct(arena, MachineFunction);
 	function->name = funcDef->signature.name;
 	function->varTypeMap = funcDef->varTypeMap; // TODO: Is it safe to just copy it?
 	function->declaredVars = funcDef->declearedVars;
+	function->params = funcDef->signature.params;
+	function->paramCount = funcDef->signature.paramCount;
+	function->callsAnyFunc = false;
+	function->maxPassedArgs = 0;
+	//if (stringEqual(funcDef->signature.name, stringLit("main"))) {
+		for (int i = 0; i < 5; i++) {
+			Instruction* in1 = arenaPushStruct(arena, Instruction);
+			in1->opcode = Opcode_Add;
+			in1->operandCount = 2;
+			in1->operands[0] = createRegOperand(Reg_Eax);
+			in1->operands[1] = createIntLiteralOperand(KUKU);
+			addInstruction(function, in1);
+			Instruction* in2 = arenaPushStruct(arena, Instruction);
+			in2->opcode = Opcode_Sub;
+			in2->operandCount = 2;
+			in2->operands[0] = createRegOperand(Reg_Eax);
+			in2->operands[1] = createIntLiteralOperand(KUKU);
+			addInstruction(function, in2);
+		}
+	KUKU++;
+	//}
 	for (Stmt* stmt = funcDef->body.stmts.first; stmt != 0; stmt = stmt->next) {
 		if (stmt->kind == Stmt_Assignment) {
 			if (stmt->assign.op == Operator_Assignment) {
@@ -300,6 +398,37 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcD
 			movzx->operands[0] = convertOperand(stmt->assign.dest);
 			movzx->operands[1] = convertOperand(stmt->assign.operands[0]);
 			addInstruction(function, movzx);
+		} else if (stmt->kind == Stmt_Call) {
+			function->callsAnyFunc = true;
+			function->maxPassedArgs = max(function->maxPassedArgs, stmt->call.argCount);
+			//		5th+ 	4th 	3rd 	2nd 	1st
+			//		stack 	R9		R8		RDX 	RCX
+			u32 argIndex = 0;
+			u32 argSize = 4;
+			Reg regs[] = {Reg_Rcx, Reg_Rdx, Reg_R8, Reg_R9};
+			for (CallArg* arg = stmt->call.args.first; arg != NULL; arg = arg->next, argIndex++) {
+				MachineOperand argOperand = convertOperand(arg->arg);
+				if (argIndex < 4) {
+					MachineOperand regOperand = createRegOperand(lowerRegSizeIfNeeded(argSize, regs[argIndex]));
+					Instruction* instr = createMove(arena, regOperand, argOperand);
+					addInstruction(function, instr);
+				} else {
+					// Move to correct stack location...
+					passStackArgumentNNN(arena, function, argOperand, argIndex);
+				}
+			}
+			Instruction* call = arenaPushStruct(arena, Instruction);
+			call->size = stmt->size;
+			call->opcode = Opcode_Call;
+			call->funcName = stmt->call.funcName;
+			addInstruction(function, call);
+			Instruction* mov = arenaPushStruct(arena, Instruction);
+			mov->size = stmt->size; // TODO: use correct size here. Maybe conversion is needed.
+			mov->opcode = Opcode_Mov;
+			mov->operandCount = 2;
+			mov->operands[0] = convertOperand(stmt->call.dest);
+			mov->operands[1] = createRegOperand(lowerRegSizeIfNeeded(mov->size, Reg_Rax));
+			addInstruction(function, mov);
 		} else {
 			fprintf(stderr, "Unrecognized statement kind = %d\n", stmt->kind);
 			assert(false);
@@ -311,34 +440,6 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcD
 
 //////////////////////////////////////////////////////
 // Variables, parameters, stack
-
-struct SizeAlignmentNNN {
-	u32 size;
-	u32 alignment;
-};
-
-SizeAlignmentNNN getSizeAndAlignmentForTypeNNN(Type* type) {
-	SizeAlignmentNNN sizeAlign;
-	if (type->kind == Type_Char) {
-		sizeAlign.size = 1;
-		sizeAlign.alignment = 1;
-	} else if (type->kind == Type_Int) {
-		sizeAlign.size = 4;
-		sizeAlign.alignment = 4;
-	} else if (type->kind == Type_Int64) {
-		sizeAlign.size = 8;
-		sizeAlign.alignment = 8;
-	} else if (type->kind == Type_Array) {
-		SizeAlignmentNNN elementSizeAlign = getSizeAndAlignmentForTypeNNN(type->array.element);
-		sizeAlign.size = elementSizeAlign.size * type->array.size;
-		sizeAlign.alignment = elementSizeAlign.alignment;
-	} else {
-		assert(type->kind == Type_Pointer);
-		sizeAlign.size = 8;
-		sizeAlign.alignment = 8;
-	}
-	return sizeAlign;
-}
 
 void addSlotNNN(Arena* arena, MachineFunction* func, String varName, VarSlotKind kind) {
 	VarSlots* slots = &func->varSlots;
@@ -409,7 +510,23 @@ void assignVarsToSlotsNNN(Arena* arena, MachineFunction* func) {
 				addSlotNNN(arena, func, instr->operands[0], VarSlot_Local);
 			}
 		}
+		if (instr->opcode == Opcode_Call) {
+			if (instr->operands[0].kind == MachineOperand_Var) {
+				addSlotNNN(arena, func, instr->operands[0], VarSlot_Local);
+			}
+		}
 	}
+	
+	// Calculate bytesInFrame.
+	if (func->callsAnyFunc) {
+		func->varSlots.bytesInFrame = 4 * 8;
+	} else {
+		func->varSlots.bytesInFrame = 0;
+	}
+	if (func->maxPassedArgs > 4) {
+		func->varSlots.bytesInFrame = (func->maxPassedArgs - 4) * 8;
+	}
+	func->varSlots.bytesInFrame += align(func->varSlots.lastOffset, 8);
 }
 
 u32 getRspOffsetForVarNNN(VarSlots varSlots, VarSlot* slot) {
@@ -434,9 +551,21 @@ VarSlot* getVarSlotNNN(VarSlots varSlots, MachineOperand var) {
 	return result;
 }
 
+Instruction* moveParamToSlotNNN(Arena* arena, MachineFunction* func, Param* param, Reg reg) {
+	Type* type = getTypeForVar(func, param->name);
+	assert(type != NULL);
+	SizeAlignmentNNN size = getSizeAndAlignmentForTypeNNN(type);
+	MachineOperand regOperand = createRegOperand(lowerRegSizeIfNeeded(size.size, reg));
+	MachineOperand var = {
+		.kind = MachineOperand_Var,
+		.var = param->name
+	};
+	Instruction* instr = createMove(arena, var, regOperand);
+	return instr;
+}
+
 void exposeStackLocations(Arena* arena, MachineFunction* function) {
 	assignVarsToSlotsNNN(arena, function);
-	function->varSlots.bytesInFrame += align(function->varSlots.lastOffset, 8);
 	{
 		// allocate stack space
 		Instruction* instr = arenaPushStruct(arena, Instruction);
@@ -447,6 +576,35 @@ void exposeStackLocations(Arena* arena, MachineFunction* function) {
 		instr->operands[1].kind = MachineOperand_IntLiteral;
 		instr->operands[1].literal = function->varSlots.bytesInFrame;
 		doubleListAddFirst(&function->instructions, instr);
+
+		// move register parameters to stack locations.
+		//		5th+ 	4th 	3rd 	2nd 	1st
+		//		stack 	R9		R8		RDX 	RCX
+		// TODO: clean up this. Looks ugly.
+		Param* param = function->params.first;
+		if (param != NULL) {
+			Instruction* instr2;
+			instr2 = moveParamToSlotNNN(arena, function, param, Reg_Rcx);
+			doubleListInsertAfter(&function->instructions, instr, instr2);
+			instr = instr2;
+			param = param->next;
+			if (param != NULL) {
+				instr2 = moveParamToSlotNNN(arena, function, param, Reg_Rdx);
+				doubleListInsertAfter(&function->instructions, instr, instr2);
+				instr = instr2;
+				param = param->next;
+				if (param != NULL) {
+					instr2 = moveParamToSlotNNN(arena, function, param, Reg_R8);
+					doubleListInsertAfter(&function->instructions, instr, instr2);
+					instr = instr2;
+					param = param->next;
+					if (param != NULL) {
+						instr2 = moveParamToSlotNNN(arena, function, param, Reg_R9);
+						doubleListInsertAfter(&function->instructions, instr, instr2);
+					}
+				}
+			}
+		}
 	}
 
 	for (Instruction* instr = function->instructions.first; instr != NULL; instr = instr->next) {
@@ -477,28 +635,22 @@ void exposeStackLocations(Arena* arena, MachineFunction* function) {
 	}
 }
 
-inline Instruction* createMove(Arena* arena, MachineOperand operand1, MachineOperand operand2) {
-	Instruction* result = arenaPushStruct(arena, Instruction);
-	result->operandCount = 2;
-	result->opcode = Opcode_Mov;
-	result->operands[0] = operand1;
-	result->operands[1] = operand2;
-	return result;
-}
-
 void fixupInstructions(Arena *arena, MachineFunction *function) {
 	for (Instruction* instr = function->instructions.first; instr != NULL; instr = instr->next) {
 		if (instr->opcode == Opcode_Imul) {
+			// imul opr1, opr2
+			// -->
+			// mov eax, opr1
+			// imul eax, opr2
+			// mov opr1, eax
 			assert(instr->operandCount == 2);
 			MachineOperand operand1 = instr->operands[0];
 			MachineOperand operand2 = instr->operands[1];
-			Instruction* mov = createMove(arena, createRegOperand(lowerRegSizeIfNeeded(instr->size, Reg_Rax)), operand1);
-			doubleListInsertBefore(&function->instructions, instr, mov);
-			instr->operandCount = 3;
-			instr->operands[0] = mov->operands[0];
-			instr->operands[1] = mov->operands[0];
-			instr->operands[2] = operand2;
-			Instruction* mov2 = createMove(arena, operand1, mov->operands[0]);
+			MachineOperand reg = createRegOperand(lowerRegSizeIfNeeded(instr->size, Reg_Rax));
+			Instruction* mov1 = createMove(arena, reg, operand1);
+			doubleListInsertBefore(&function->instructions, instr, mov1);
+			instr->operands[0] = reg;
+			Instruction* mov2 = createMove(arena, operand1, reg);
 			doubleListInsertAfter(&function->instructions, instr, mov2);
 		} else if (instr->opcode == Opcode_Idiv) {
 			assert(instr->operandCount == 2);
@@ -650,6 +802,18 @@ void writeMachineInstruction(FILE* out, Instruction* instr) {
 		}
 		fprintf(out, "\n");
 	}
+}
+
+void writeMachineProgram(FILE* out, MachineProgram* program) {
+	for (MachineFunction* func = program->functions.first; func != NULL; func = func->next) {
+		writeMachineFunction(out, func);
+	}
+}
+
+void writeMachineProgram(String fileName, MachineProgram* program) {
+	FILE* out = fopen(fileName.data, "w");
+	writeMachineProgram(out, program);
+	fclose(out);
 }
 
 void writeMachineFunction(FILE* out, MachineFunction* function) {

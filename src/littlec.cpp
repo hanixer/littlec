@@ -2807,16 +2807,19 @@ int main(int argc, char** argv) {
 	// Build path to asm file.
 	// TODO: cleanup input file handling.
 	String outputFile1 = stringFromCString(outputFile);
-	String asmFile1;
-	String debugStmtFile1;
+	String asmFile;
+	String debugStmtFile;
+	String debugAsmFile;
 	{
 		u64 index = stringFind(outputFile1, stringLit(".exe"));
 		if (index < outputFile1.size) {
-			asmFile1 = concatenate(&arena, stringSub(outputFile1, 0, index), stringLit(".s"));
-			debugStmtFile1 = concatenate(&arena, stringSub(outputFile1, 0, index), stringLit(".stmt"));
+			asmFile = concatenate(&arena, stringSub(outputFile1, 0, index), stringLit(".s"));
+			debugAsmFile = concatenate(&arena, stringSub(outputFile1, 0, index), stringLit(".tmp.s"));
+			debugStmtFile = concatenate(&arena, stringSub(outputFile1, 0, index), stringLit(".stmt"));
 		} else {
-			asmFile1 = concatenate(&arena, outputFile1, stringLit(".s"));
-			debugStmtFile1 = concatenate(&arena, outputFile1, stringLit(".stmt"));
+			asmFile = concatenate(&arena, outputFile1, stringLit(".s"));
+			debugAsmFile = concatenate(&arena, outputFile1, stringLit(".tmp.s"));
+			debugStmtFile = concatenate(&arena, outputFile1, stringLit(".stmt"));
 		}
 	}
 
@@ -2857,7 +2860,6 @@ int main(int argc, char** argv) {
 	sourceCodeData.lineTable = lineTable;
 	VisitData visitData = {
 		.arena = &arena,
-		//.currFuncBody = arenaPushStruct(&arena, FuncBody),
 		.sourceCodeData = sourceCodeData,
 	};
 
@@ -2866,24 +2868,29 @@ int main(int argc, char** argv) {
 	ts_tree_delete(tree);
 	ts_parser_delete(parser);
 
-	writeStmtsDebug(&arena, visitData.funcDefs, debugStmtFile1);
+	writeStmtsDebug(&arena, visitData.funcDefs, debugStmtFile);
 
-	FILE* out = fopen(asmFile1.data, "w");
+	FILE* out = fopen(asmFile.data, "w");
 	fprintf(out, "\t.text\n");
 	fprintf(out, "\t.intel_syntax noprefix\n");
 
 	MachineProgram machineProgram = {};
 	for (FuncDef* func = visitData.funcDefs.first; func != NULL; func = func->next) {
 		MachineFunction* machineFunction = convertIRFunctionToMachineFunction(&arena, func);
-		exposeStackLocations(&arena, machineFunction);
-		fixupInstructions(&arena, machineFunction);
-		writeMachineFunction(out, machineFunction);
+		push(&machineProgram.functions, machineFunction);
 	}
-
+	writeMachineProgram(debugAsmFile, &machineProgram);
+	for (MachineFunction* func = machineProgram.functions.first; func != NULL; func = func->next) {
+		exposeStackLocations(&arena, func);
+	}
+	for (MachineFunction* func = machineProgram.functions.first; func != NULL; func = func->next) {
+		fixupInstructions(&arena, func);
+	}
+	writeMachineProgram(out, &machineProgram);
 
 	fclose(out);
 
-	findAndExecuteClang(&arena, asmFile1.data, outputFile);
+	findAndExecuteClang(&arena, asmFile.data, outputFile);
 
 	return 0;
 }

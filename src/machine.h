@@ -111,12 +111,15 @@ struct VarSlots {
 
 struct MachineFunction {
 	DoubleList<Instruction> instructions;
-    ParamList params;
+	SingleList<Param> params;
+	u32 paramCount;
     MachineFunction* next;
 	String name;
 	VarSlots varSlots;
 	Hashmap varTypeMap;
 	SingleList<DeclaredVar> declaredVars;
+	bool callsAnyFunc;
+	u32 maxPassedArgs;
 };
 
 struct MachineFunctionList {
@@ -132,6 +135,9 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcD
 
 void addMachineFunction(Arena* arena, MachineProgram* program, MachineFunction* function);
 
+
+void writeMachineProgram(FILE* out, MachineProgram* program);
+void writeMachineProgram(String fileName, MachineProgram* program);
 void writeMachineFunction(FILE* out, MachineFunction* function);
 
 void exposeStackLocations(Arena* arena, MachineFunction* function);

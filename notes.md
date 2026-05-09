@@ -37,6 +37,12 @@ Next constructs:
 
 ## New representation
 
+Now we can pass arguments. But looks like we overwrite the return address on the stack
+at some point.
+Done: we needed to calculcate call frame size correctly.
+
+Next: move parameters to stack locations.
+
 ### Addressing modes
 
 ```
