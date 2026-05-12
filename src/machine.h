@@ -52,6 +52,7 @@ enum Opcode {
 	Opcode_Lea,
 	Opcode_Push,
 	Opcode_Pop,
+	Opcode_Ret,
 	Opcode_Jmp,
 	Opcode_Je,
 	Opcode_Jne,
@@ -120,6 +121,7 @@ struct MachineFunction {
 	SingleList<DeclaredVar> declaredVars;
 	bool callsAnyFunc;
 	u32 maxPassedArgs;
+	u32 endLabelNum;
 };
 
 struct MachineFunctionList {
@@ -129,9 +131,11 @@ struct MachineFunctionList {
 
 struct MachineProgram {
     SingleList<MachineFunction> functions;
+	u32 labelCount;
 };
 
-MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcDef);
+void convertIRProgramToMachineProgram(Arena* arena, SingleList<FuncDef>* funcDefs, MachineProgram* machineProgram);
+MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, MachineProgram* machineProgram, FuncDef* funcDef);
 
 void addMachineFunction(Arena* arena, MachineProgram* program, MachineFunction* function);
 

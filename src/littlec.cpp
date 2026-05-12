@@ -2875,10 +2875,8 @@ int main(int argc, char** argv) {
 	fprintf(out, "\t.intel_syntax noprefix\n");
 
 	MachineProgram machineProgram = {};
-	for (FuncDef* func = visitData.funcDefs.first; func != NULL; func = func->next) {
-		MachineFunction* machineFunction = convertIRFunctionToMachineFunction(&arena, func);
-		push(&machineProgram.functions, machineFunction);
-	}
+	machineProgram.labelCount = visitData.labelCount + 1;
+	convertIRProgramToMachineProgram(&arena, &visitData.funcDefs, &machineProgram);
 	writeMachineProgram(debugAsmFile, &machineProgram);
 	for (MachineFunction* func = machineProgram.functions.first; func != NULL; func = func->next) {
 		exposeStackLocations(&arena, func);

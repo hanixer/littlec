@@ -215,7 +215,14 @@ void passStackArgumentNNN(Arena* arena, MachineFunction* func, MachineOperand ar
 	}
 }
 
-MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcDef) {
+void convertIRProgramToMachineProgram(Arena* arena, SingleList<FuncDef>* funcDefs, MachineProgram* machineProgram) {
+	for (FuncDef* func = funcDefs->first; func != NULL; func = func->next) {
+		MachineFunction* machineFunction = convertIRFunctionToMachineFunction(arena, machineProgram, func);
+		push(&machineProgram->functions, machineFunction);
+	}
+}
+
+MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, MachineProgram* machineProgram, FuncDef* funcDef) {
 	static int KUKU = 1;
 	MachineFunction* function = arenaPushStruct(arena, MachineFunction);
 	function->name = funcDef->signature.name;
@@ -225,6 +232,9 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcD
 	function->paramCount = funcDef->signature.paramCount;
 	function->callsAnyFunc = false;
 	function->maxPassedArgs = 0;
+	function->endLabelNum = machineProgram->labelCount;
+	machineProgram->labelCount++;
+
 	//if (stringEqual(funcDef->signature.name, stringLit("main"))) {
 		for (int i = 0; i < 5; i++) {
 			Instruction* in1 = arenaPushStruct(arena, Instruction);
@@ -376,14 +386,18 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcD
 			addInstruction(function, jump);
 		} else if (stmt->kind == Stmt_Return) {
 			u32 returnTypeSize = getSizeFromType(funcDef->returnType);
-			Instruction* movInstr = arenaPushStruct(arena, Instruction);
-			movInstr->size = stmt->size;
-			movInstr->opcode = Opcode_Mov;
-			movInstr->operandCount = 2;
-			movInstr->operands[0].kind = MachineOperand_Reg;
-			movInstr->operands[0].reg = lowerRegSizeIfNeeded(returnTypeSize, Reg_Rax);
-			movInstr->operands[1] = convertOperand(stmt->ret.operand);
-			addInstruction(function, movInstr);
+			Instruction* mov = arenaPushStruct(arena, Instruction);
+			mov->size = stmt->size;
+			mov->opcode = Opcode_Mov;
+			mov->operandCount = 2;
+			mov->operands[0].kind = MachineOperand_Reg;
+			mov->operands[0].reg = lowerRegSizeIfNeeded(returnTypeSize, Reg_Rax);
+			mov->operands[1] = convertOperand(stmt->ret.operand);
+			addInstruction(function, mov);
+			Instruction* jmp = arenaPushStruct(arena, Instruction);
+			jmp->opcode = Opcode_Jmp;
+			jmp->labelNum = function->endLabelNum;
+			addInstruction(function, jmp);
 		} else if (stmt->kind == Stmt_Label) {
 			Instruction* label = arenaPushStruct(arena, Instruction);
 			label->opcode = Opcode_Label;
@@ -435,6 +449,14 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, FuncDef* funcD
 			break;
 		}
 	}
+
+	Instruction* endLabel = arenaPushStruct(arena, Instruction);
+	endLabel->opcode = Opcode_Label;
+	endLabel->labelNum = function->endLabelNum;
+	addInstruction(function, endLabel);
+	Instruction* ret = arenaPushStruct(arena, Instruction);
+	ret->opcode = Opcode_Ret;
+	addInstruction(function, ret);
 	return function;
 }
 
@@ -524,7 +546,7 @@ void assignVarsToSlotsNNN(Arena* arena, MachineFunction* func) {
 		func->varSlots.bytesInFrame = 0;
 	}
 	if (func->maxPassedArgs > 4) {
-		func->varSlots.bytesInFrame = (func->maxPassedArgs - 4) * 8;
+		func->varSlots.bytesInFrame += (func->maxPassedArgs - 4) * 8;
 	}
 	func->varSlots.bytesInFrame += align(func->varSlots.lastOffset, 8);
 }
@@ -631,7 +653,11 @@ void exposeStackLocations(Arena* arena, MachineFunction* function) {
 		instr->operands[0].reg = Reg_Rsp;
 		instr->operands[1].kind = MachineOperand_IntLiteral;
 		instr->operands[1].literal = function->varSlots.bytesInFrame;
-		addInstruction(function, instr);
+		
+		// find the last instruction (should be ret) and insert before it.
+		Instruction* ret = function->instructions.last;
+		assert(ret != NULL && ret->opcode == Opcode_Ret);
+		doubleListInsertBefore(&function->instructions, ret, instr);
 	}
 }
 
@@ -753,6 +779,8 @@ char* getOpcodeString(Opcode opcode) {
 		return "sete";
 	case Opcode_Setne:
 		return "setne";
+	case Opcode_Ret:
+		return "ret";
 	case Opcode_Label:
 		fprintf(stderr, "Trying to get opcode for label - impossible\n");
 		assert(false);
@@ -824,6 +852,5 @@ void writeMachineFunction(FILE* out, MachineFunction* function) {
 	for (Instruction* instr = function->instructions.first; instr != 0; instr = instr->next) {
 		writeMachineInstruction(out, instr);
 	}
-	fprintf(out, "\tret\n\n");
 	endScratchArena(temp);
 }
