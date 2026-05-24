@@ -1468,11 +1468,6 @@ void findAndExecuteClang(Arena* arena, char* asmFile, char* outputFile) {
 	endTemporaryMemory(temporary);
 }
 
-bool isVarOperand(Operand operand) {
-	return operand.kind == Operand_Variable
-		|| operand.kind == Operand_TemporaryVar;
-}
-
 bool equal(Operand operand1, Operand operand2) {
 	if (operand1.kind == operand2.kind) {
 		if (isVarOperand(operand1) && stringEqual(operand1.varName, operand2.varName)) {

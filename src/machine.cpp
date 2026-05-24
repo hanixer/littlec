@@ -20,6 +20,16 @@ inline MachineOperand createMemoryAddressBD(Reg base, u32 displacement) {
 	};
 }
 
+inline MachineOperand createMemoryAddressBase(Reg base) {
+	return {
+		.kind = MachineOperand_Memory,
+		.mem = {
+			.mode = AddressMode_Base,
+			.base = base,
+		}
+	};
+}
+
 inline MachineOperand createRegOperand(Reg reg) {
 	return {
 		.kind = MachineOperand_Reg,
@@ -100,8 +110,37 @@ SizeAlignmentNNN getSizeAndAlignmentForTypeNNN(Type* type) {
 	return sizeAlign;
 }
 
-void addInstruction(MachineFunction* function, Instruction* instr) {
-	doubleListPush(&function->instructions, instr);
+void addInstruction(MachineFunction* func, Instruction* instr) {
+	doubleListPush(&func->instructions, instr);
+}
+
+//inline Instruction* createMove(Arena* arena, MachineOperand operand1, MachineOperand operand2) {
+// Move operand2 to operand1, while also doing cast for the operand1 size.
+void addMoveWithCast(Arena* arena, MachineFunction* func, MachineOperand operand1, MachineOperand operand2, u32 desiredDestSize) {
+	if (operand1.kind == MachineOperand_Reg) {
+		operand1.reg = lowerRegSizeIfNeeded(desiredDestSize, operand1.reg);
+	}
+	Instruction* mov = arenaPushStruct(arena, Instruction);
+	addInstruction(func, mov);
+				#if 0
+				assert(isVarOperand(stmt->storePtr.value));
+				SizeAndOffsetNNN valueSizeOff = {};
+				valueSizeOff = getRspOffsetAndSizeForVar(varSlots, stmt->storePtr.value, true);
+				u32 valueSize = valueSizeOff.size;
+				if (valueSize == 1 && destSize == 4) {
+					fprintf(out, "\tmovsx\tecx, byte ptr [rsp + %u]\n", valueSizeOff.offset);
+					fprintf(out, "\tmov\tdword ptr [rax], ecx\n");
+				} else if (valueSize == 4 && destSize == 1) {
+					fprintf(out, "\tmov\tecx, dword ptr [rsp + %u]\n", valueSizeOff.offset);
+					fprintf(out, "\tmov\tbyte ptr [rax], cl\n");
+				} else {
+					assert(valueSize == destSize);
+					regStr1 = getRegString(lowerRegSizeIfNeeded(destSize, Reg_Rcx));
+					wordStr1 = getWordStringFromSize(destSize);
+					fprintf(out, "\tmov\t%s, %s ptr [rsp + %u]\n", regStr1, wordStr1, valueSizeOff.offset);
+					fprintf(out, "\tmov\t%s ptr [rax], %s\n", wordStr1, regStr1);
+				}
+			  #endif
 }
 
 bool isJump(StmtKind kind) {
@@ -443,6 +482,63 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, MachineProgram
 			mov->operands[0] = convertOperand(stmt->call.dest);
 			mov->operands[1] = createRegOperand(lowerRegSizeIfNeeded(mov->size, Reg_Rax));
 			addInstruction(function, mov);
+		} else if (stmt->kind == Stmt_AddressOfVariable) {
+			Instruction* lea = arenaPushStruct(arena, Instruction);
+			lea->opcode = Opcode_Lea;
+			lea->operands[0] = createRegOperand(Reg_Rax);
+			lea->operands[1] = convertOperand(stmt->addrVar.var);
+			addInstruction(function, lea);
+			Instruction* mov = createMove(arena, convertOperand(stmt->addrVar.dest), lea->operands[1]);
+			addInstruction(function, mov);
+		} else if (stmt->kind == Stmt_StorePointer) {
+			fprintf(stderr, "StorePointer is not implemented\n");
+			assert(false);
+			#if 0
+			// mov rax, destination address
+			// mov rcx, value
+			// mov [rax], rcx
+			// This is bad to use rax for this purpose.
+			// We can't use anything else.
+			// What is the simplest thing we can do? Simplest general thing?
+			// New form:
+			// mov rcx, destination address
+			// mov rdx, value
+			// mov [rcx], rdx (or other size if needed)
+			Instruction* mov1 = createMove(arena, createRegOperand(Reg_Rax), convertOperand(stmt->storePtr.dest));
+			addInstruction(function, mov1);
+			assert(isVarOperand(stmt->storePtr.dest));
+			Type* destType = getTypeForVar(function, stmt->storePtr.dest.varName);
+			assert(destType->kind == Type_Pointer);
+			u32 destSize = getSizeFromType(destType->pointer.pointee);
+			if (stmt->storePtr.value.kind == Operand_IntLiteral) {
+				// TODO: can we do this kind of conversions in a separate pass?
+				Instruction* mov2 = createMove(arena, createMemoryAddressBase(Reg_Rax), convertOperand(stmt->storePtr.value));
+				mov2->size = destSize;
+				addInstruction(function, mov2);
+			} else {
+				Instruction* mov2 = createMove(arena, createMemoryAddressBase(Reg_Rcx), convertOperand(stmt->storePtr.value));
+				mov2->size = destSize;
+				addInstruction(function, mov2);
+				addMoveWithCast(func, Reg_Rdx, stmt->storePtr.value, destSize);
+				assert(isVarOperand(stmt->storePtr.value));
+				SizeAndOffsetNNN valueSizeOff = {};
+				valueSizeOff = getRspOffsetAndSizeForVar(varSlots, stmt->storePtr.value, true);
+				u32 valueSize = valueSizeOff.size;
+				if (valueSize == 1 && destSize == 4) {
+					fprintf(out, "\tmovsx\tecx, byte ptr [rsp + %u]\n", valueSizeOff.offset);
+					fprintf(out, "\tmov\tdword ptr [rax], ecx\n");
+				} else if (valueSize == 4 && destSize == 1) {
+					fprintf(out, "\tmov\tecx, dword ptr [rsp + %u]\n", valueSizeOff.offset);
+					fprintf(out, "\tmov\tbyte ptr [rax], cl\n");
+				} else {
+					assert(valueSize == destSize);
+					regStr1 = getRegString(lowerRegSizeIfNeeded(destSize, Reg_Rcx));
+					wordStr1 = getWordStringFromSize(destSize);
+					fprintf(out, "\tmov\t%s, %s ptr [rsp + %u]\n", regStr1, wordStr1, valueSizeOff.offset);
+					fprintf(out, "\tmov\t%s ptr [rax], %s\n", wordStr1, regStr1);
+				}
+			}
+			#endif
 		} else {
 			fprintf(stderr, "Unrecognized statement kind = %d\n", stmt->kind);
 			assert(false);

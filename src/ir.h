@@ -219,4 +219,6 @@ u32 getSizeFromType(Type* type);
 
 Reg lowerRegSizeIfNeeded(u32 size, Reg regq);
 
+bool isVarOperand(Operand operand);
+
 #endif

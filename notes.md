@@ -37,6 +37,31 @@ Next constructs:
 
 ## New representation
 
+### Store by pointer 
+
+Working on StorePointer.
+First, we store destination address in rax.
+Then, we need to read the value and store it in rcx, so we can pass it via indirection in rax.
+But how to do this store in rcx? The issue is that the value can have different sizes and we need to do conversions in some cases.
+
+I don't know how to do conversions in such cases. Can we just leave it alone?
+
+I don't want to spend a lot of time on working on instruction selection, register allocation. I want more to work on some other optimizations.
+That means I can make instruction selection really simple. And not bother with effective usage of registers.
+I can block some of the registers for such use. For example, we can use rcx for storing address of things that we want to write, rdx for reading from, rax as intermediate register.
+
+How would it look like if I do casts in IR (Stmt)?
+$t1 = cast someValue
+store_pointer p1 $t1
+
+So, we need either 
+do those conversions in IR and make some form of register allocation,
+or
+do those conversions when converting from IR to Machine when we still have type and size info.
+
+
+### Passing arguments
+
 Now we can pass arguments. But looks like we overwrite the return address on the stack
 at some point.
 Done: we needed to calculcate call frame size correctly.

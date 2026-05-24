@@ -54,3 +54,8 @@ Reg lowerRegSizeIfNeeded(u32 size, Reg regq) {
 	return result;
 }
 
+bool isVarOperand(Operand operand) {
+	return operand.kind == Operand_Variable
+		|| operand.kind == Operand_TemporaryVar;
+}
+
