@@ -37,6 +37,29 @@ Next constructs:
 
 ## New representation
 
+### Register allocation
+
+So let's work on register allocation.
+
+First, liveness analysis. It should return, for each instruction, a set of locations that are live after this instruction. This can be a parallel list for instruction list. Or it can be just an array. Than we need to store instruction index. Or something like that. We can use a map for it. But what might be a key for insturctions? Their index. Array is best. Each instruction can store an index. Before doing any kind of analysis, we can number instructions. IT should be very simple.
+
+How to represent a set of locations? Locations is either:
+- variable
+- stack location
+- register
+
+Variables are limited, registers too. But what about stack locations? Looks like the number of stack locations can be determined by the register allocation algorithm. So there is a cyclic dependency. So we don't know before hand the limiting number.
+
+How to represent a set of locations? It should be small mostly, there are many instances of it, and it is modified frequently.
+
+If we use bitsets, we should find a way of converting a variable to an integer. 
+How to do this?
+
+Or we can use a bunch of hash tables. There will be a lot of them. For each instruction in a function. Of course, we then will throw theme away. And keep only what we need. Probably?
+
+Started implementing liveness analysis. Decided to try the bitset approach. Added a u64 field for KeyValuePair for the hashmap.
+
+
 ### Store by pointer 
 
 Working on StorePointer.

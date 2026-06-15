@@ -28,6 +28,9 @@ u64 stringFind(String string, String sub);
 String stringSub(String string, u64 start, u64 end);
 char* stringToCString(Arena* arena, String string);
 
+u64 stringHashcode(String s);
+
 i32 parseI32(String s);
+
 
 #endif

@@ -77,6 +77,7 @@ struct Instruction {
     u32 labelNum;
     String funcName;
 	u32 size;
+	u32 index;
     Instruction* next;
     Instruction* prev;
 };
@@ -145,6 +146,8 @@ void writeMachineProgram(String fileName, MachineProgram* program);
 void writeMachineFunction(FILE* out, MachineFunction* function);
 
 void exposeStackLocations(Arena* arena, MachineFunction* function);
+
+void allocateRegistersAndSlots(Arena* arena, MachineFunction* func);
 
 void fixupInstructions(Arena* arena, MachineFunction* function);
 

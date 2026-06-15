@@ -2,4 +2,5 @@
 -Itree-sitter/lib/include
 -xc++
 -Wno-writable-strings
+-D_CRT_SECURE_NO_WARNINGS
 

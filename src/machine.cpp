@@ -3,6 +3,188 @@
 #include "ir.h"
 #include "memory.h"
 #include "strings.h"
+#include <cstdio>
+
+
+u64 machineOperandHashcode(MachineOperand operand) {
+	u64 result = (u64)operand.kind * 31;
+	if (operand.kind == MachineOperand_Var) {
+		result += stringHashcode(operand.var);
+	} else if (operand.kind == MachineOperand_Reg) {
+		result += operand.reg * 31;
+	} else {
+		assert(false);
+	}
+	return result;
+}
+
+bool memoryAddressEqual(MemoryAddress mem1, MemoryAddress mem2) {
+	bool result = (mem1.mode == mem2.mode) && (mem1.base == mem2.base)
+		&& (mem1.index == mem2.index) && (mem1.scale == mem2.scale)
+		&& (mem1.displacement == mem2.displacement);
+	return result;
+}
+
+bool machineOperandEqual(MachineOperand operand1, MachineOperand operand2) {
+	bool result = false;
+	if (operand1.kind == operand2.kind) {
+		switch (operand1.kind) {
+			case MachineOperand_Reg:
+				result = (operand1.reg == operand2.reg);
+			break;
+			case MachineOperand_IntLiteral:
+				result = (operand1.literal == operand2.literal);
+			break;
+			case MachineOperand_Var:
+				result = stringEqual(operand1.var, operand2.var);
+			break;
+			case MachineOperand_Memory:
+				result = memoryAddressEqual(operand1.mem, operand2.mem);
+			break;
+		}
+	}
+	return result;
+}
+
+struct MachineOperandNode {
+	MachineOperand operand;
+	MachineOperandNode* next;
+};
+
+typedef SingleList<MachineOperandNode> MachineOperandList;
+
+MachineOperandList getWrittenOperands(Arena* arena, Instruction* instr);
+
+struct LivenessPiece {
+	u64 bits;
+};
+
+struct Liveness {
+	LivenessPiece* pieces;
+	LivenessPiece* liveBefore;
+	LivenessPiece* liveAfter;
+	String* vars;
+	u32 varCount;
+	Hashmap varToNum;
+};
+
+struct LivenessIterator {
+    u64 bit;
+    u64 bits;
+    MachineFunction* func;
+	String* vars;
+};
+
+Liveness computeLiveness(Arena* arena, MachineFunction* func);
+LivenessIterator livenessIteratorCreate(MachineFunction* func, Liveness* liveness, LivenessPiece piece);
+bool livenessOperandAvailable(LivenessIterator* iter);
+MachineOperand livenessNextOperand(LivenessIterator* iter);
+
+struct InterferenceGraphNode;
+
+struct InterferenceGraphLink {
+	InterferenceGraphNode* node;
+	InterferenceGraphLink* next;
+};
+
+struct InterferenceGraphNode {
+	MachineOperand operand;
+	SingleList<InterferenceGraphLink> links;
+	InterferenceGraphNode* next;
+};
+
+struct InterferenceGraphBucket {
+};
+
+struct InterferenceGraph {
+	SingleList<InterferenceGraphNode>* buckets;
+	u64 cap;
+};
+
+void interferenceAddEdge(Arena* arena, InterferenceGraph* graph, MachineOperand operand1, MachineOperand operand2);
+bool interferenceIsConnected(InterferenceGraph* graph, MachineOperand operand1, MachineOperand operand2);
+InterferenceGraph* buildInterferenceGraph(Arena* arena, MachineFunction* func, Liveness* liveness);
+
+template <typename V>
+struct MachineOperandMapNode {
+	MachineOperand operand;
+	V value;
+	MachineOperandMapNode<V>* next;
+};
+
+template <typename V>
+using MachineOperandMapBucket = SingleList<MachineOperandMapNode<V>>;
+
+template <typename V>
+struct MachineOperandMap {
+	MachineOperandMapBucket<V>* buckets;
+	u64 cap;
+};
+
+template <typename V>
+MachineOperandMap<V> operandMapCreate(Arena* arena, u64 cap) {
+	MachineOperandMap<V> result;
+	result.cap = cap;
+	result.buckets = arenaPushArray(arena, MachineOperandMapBucket<V>, cap);
+	return result;
+}
+
+template <typename V>
+MachineOperandMapNode<V>* operandMapAdd(Arena* arena, MachineOperandMap<V>* map, MachineOperand operand, V value) {
+	u64 hash = machineOperandHashcode(operand);
+	u64 index = hash % map->cap;
+	for (MachineOperandMapNode<V>* node = map->buckets[index].first; node != NULL; node = node->next) {
+		assert(machineOperandEqual(node->operand, operand));
+	}
+	MachineOperandMapNode<V>* node = arenaPushStruct(arena, MachineOperandMapNode<V>);
+	node->operand = operand;
+	node->value = value;
+	push(&map->buckets[index], node);
+	return node;
+}
+
+template <typename V>
+MachineOperandMapNode<V>* operandMapSearch(MachineOperandMap<V>* map, MachineOperand operand) {
+	u64 hash = machineOperandHashcode(operand);
+	u64 index = hash % map->cap;
+	MachineOperandMapNode<V>* result = NULL;
+	for (MachineOperandMapNode<V>* node = map->buckets[index].first; node != NULL; node = node->next) {
+		if (machineOperandEqual(node->operand, operand)) {
+			result = node;
+			break;
+		}
+	}
+	return result;
+}
+
+typedef i32 Color;
+
+struct RegOrSlot {
+	bool isReg;
+	union {
+		Reg reg;
+		u32 slot;
+	};
+};
+
+struct GraphColoringEntry {
+	Color color;
+	bool assigned;
+	RegOrSlot regOrSlot;
+	MachineOperand replacement;
+};
+
+struct GraphColoring {
+	MachineOperandMap<GraphColoringEntry> map;
+	Reg colorToReg[Reg_MAX];
+	RegOrSlot* colorToRegOrLoc;
+	Color maxColorInclusive;
+	u32 maxSlotInclusive;
+};
+
+GraphColoring* regallocColorGraph(Arena* arena, InterferenceGraph* graph);
+
+GraphColoring* regallocAllocate(Arena* arena, MachineFunction* func);
 
 struct SizeAlignmentNNN {
 	u32 size;
@@ -81,7 +263,7 @@ inline Instruction* createMove(Arena* arena, MachineOperand operand1, MachineOpe
 Type* getTypeForVar(MachineFunction* func, String varName) {
 	KeyValuePair* pair = hashmapSearch(&func->varTypeMap, varName);
 	if (pair != NULL) {
-		Type* type = (Type*)pair->value;
+		Type* type = (Type*)pair->ptrValue;
 		return type;
 	}
 	return NULL;
@@ -263,6 +445,7 @@ void convertIRProgramToMachineProgram(Arena* arena, SingleList<FuncDef>* funcDef
 
 MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, MachineProgram* machineProgram, FuncDef* funcDef) {
 	static int KUKU = 1;
+	printf("Converting func %s\n", funcDef->signature.name.data);
 	MachineFunction* function = arenaPushStruct(arena, MachineFunction);
 	function->name = funcDef->signature.name;
 	function->varTypeMap = funcDef->varTypeMap; // TODO: Is it safe to just copy it?
@@ -274,7 +457,7 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, MachineProgram
 	function->endLabelNum = machineProgram->labelCount;
 	machineProgram->labelCount++;
 
-	//if (stringEqual(funcDef->signature.name, stringLit("main"))) {
+	#if 0
 		for (int i = 0; i < 5; i++) {
 			Instruction* in1 = arenaPushStruct(arena, Instruction);
 			in1->opcode = Opcode_Add;
@@ -290,7 +473,8 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, MachineProgram
 			addInstruction(function, in2);
 		}
 	KUKU++;
-	//}
+	#endif
+
 	for (Stmt* stmt = funcDef->body.stmts.first; stmt != 0; stmt = stmt->next) {
 		if (stmt->kind == Stmt_Assignment) {
 			if (stmt->assign.op == Operator_Assignment) {
@@ -553,6 +737,7 @@ MachineFunction* convertIRFunctionToMachineFunction(Arena* arena, MachineProgram
 	Instruction* ret = arenaPushStruct(arena, Instruction);
 	ret->opcode = Opcode_Ret;
 	addInstruction(function, ret);
+
 	return function;
 }
 
@@ -566,7 +751,7 @@ void addSlotNNN(Arena* arena, MachineFunction* func, String varName, VarSlotKind
 	slot->varName = varName;
 	KeyValuePair* pair = hashmapSearch(&func->varTypeMap, varName);
 	if (pair != 0) {
-		Type* type = (Type*)pair->value;
+		Type* type = (Type*)pair->ptrValue;
 		assert(type != 0);
 		SizeAlignmentNNN sizeAlign = getSizeAndAlignmentForTypeNNN(type);
 		u32 size = sizeAlign.size;
@@ -634,7 +819,7 @@ void assignVarsToSlotsNNN(Arena* arena, MachineFunction* func) {
 			}
 		}
 	}
-	
+
 	// Calculate bytesInFrame.
 	if (func->callsAnyFunc) {
 		func->varSlots.bytesInFrame = 4 * 8;
@@ -664,7 +849,7 @@ VarSlot* getVarSlotNNN(VarSlots varSlots, MachineOperand var) {
 	KeyValuePair* pair = hashmapSearch(&varSlots.varsMap, var.var);
 	VarSlot* result = 0;
 	if (pair != 0) {
-		result = (VarSlot*)pair->value;
+		result = (VarSlot*)pair->ptrValue;
 	}
 	return result;
 }
@@ -682,7 +867,81 @@ Instruction* moveParamToSlotNNN(Arena* arena, MachineFunction* func, Param* para
 	return instr;
 }
 
+void allocateRegistersAndSlots(Arena* arena, MachineFunction* func) {
+	GraphColoring* regGraph = regallocAllocate(arena, func);
+	u32 lastOffset = 0;
+	u32 bytesForSlots = (regGraph->maxSlotInclusive + 1) * 4; // Every slot is 4 bytes for now.
+	u32 bytesInFrame = bytesForSlots; // Set this to be the same for now. Need to modify for calls in future.
+	for (u64 index = 0; index < regGraph->map.cap; index++) {
+		for (MachineOperandMapNode<GraphColoringEntry>* node = regGraph->map.buckets[index].first;
+			 node != NULL;
+			 node = node->next) {
+			if (node->value.color < 0) {
+				continue;
+			}
+			if (node->operand.kind != MachineOperand_Var) {
+				continue;
+			}
+			Type* type = getTypeForVar(func, node->operand.var);
+			assert(type != NULL);
+			u32 size = getSizeFromType(type);
+			if (node->value.regOrSlot.isReg) {
+				node->value.replacement = createRegOperand(lowerRegSizeIfNeeded(size, node->value.regOrSlot.reg));
+			} else {
+				// Example: 3 slots, rsp - 12 in the beggining. to address slot 1: (1 + 1) * 4 = 8. 12 - 8 = 4. finally: rsp + 4.
+				u32 offset = bytesForSlots - (node->value.regOrSlot.slot + 1) * 4;
+				node->value.replacement = createMemoryAddressBD(Reg_Rsp, offset);
+			}
+		}
+	}
+
+	{
+		// allocate stack space
+		Instruction* instr = arenaPushStruct(arena, Instruction);
+		instr->opcode = Opcode_Sub;
+		instr->operandCount = 2;
+		instr->operands[0].kind = MachineOperand_Reg;
+		instr->operands[0].reg = Reg_Rsp;
+		instr->operands[1].kind = MachineOperand_IntLiteral;
+		instr->operands[1].literal = bytesInFrame;
+		doubleListAddFirst(&func->instructions, instr);
+	}
+
+	for (Instruction* instr = func->instructions.first; instr != NULL; instr = instr->next) {
+		for (u32 operandIndex = 0; operandIndex < instr->operandCount; operandIndex++) {
+			if (instr->operands[operandIndex].kind == MachineOperand_Var) {
+				MachineOperandMapNode<GraphColoringEntry>* node = operandMapSearch(&regGraph->map, instr->operands[operandIndex]);
+				assert(node != NULL);
+				instr->operands[operandIndex] = node->value.replacement;
+			}
+		}
+	}
+
+	{
+		// deallocate stack space
+		Instruction* instr = arenaPushStruct(arena, Instruction);
+		instr->opcode = Opcode_Add;
+		instr->operandCount = 2;
+		instr->operands[0].kind = MachineOperand_Reg;
+		instr->operands[0].reg = Reg_Rsp;
+		instr->operands[1].kind = MachineOperand_IntLiteral;
+		instr->operands[1].literal = bytesInFrame;
+
+		// find the last instruction (should be ret) and insert before it.
+		Instruction* ret = func->instructions.last;
+		assert(ret != NULL && ret->opcode == Opcode_Ret);
+		doubleListInsertBefore(&func->instructions, ret, instr);
+	}
+}
+
 void exposeStackLocations(Arena* arena, MachineFunction* function) {
+	// compute liveness
+	// compute interference graph
+	// color graph
+	GraphColoring* regGraph = regallocAllocate(arena, function);
+	// previously cases for vars: reg param, stack param, local var.
+	// now: reg param, stack param, local stack var, local reg var.
+
 	assignVarsToSlotsNNN(arena, function);
 	{
 		// allocate stack space
@@ -749,7 +1008,7 @@ void exposeStackLocations(Arena* arena, MachineFunction* function) {
 		instr->operands[0].reg = Reg_Rsp;
 		instr->operands[1].kind = MachineOperand_IntLiteral;
 		instr->operands[1].literal = function->varSlots.bytesInFrame;
-		
+
 		// find the last instruction (should be ret) and insert before it.
 		Instruction* ret = function->instructions.last;
 		assert(ret != NULL && ret->opcode == Opcode_Ret);
@@ -815,6 +1074,8 @@ void fixupInstructions(Arena *arena, MachineFunction *function) {
 			Instruction* mov = createMove(arena, createRegOperand(lowerRegSizeIfNeeded(instr->size, Reg_Rax)), source);
 			doubleListInsertBefore(&function->instructions, instr, mov);
 			instr->operands[1] = mov->operands[0];
+		} else if (instr->opcode == Opcode_Mov
+			 && machineOperandEqual(instr->operands[0], instr->operands[1])) {
 		}
 	}
 }
@@ -950,3 +1211,552 @@ void writeMachineFunction(FILE* out, MachineFunction* function) {
 	}
 	endScratchArena(temp);
 }
+
+MachineOperandList getWrittenOperands(Arena* arena, Instruction* instr) {
+	MachineOperandList result = {};
+	switch (instr->opcode) {
+		case Opcode_Add:
+		case Opcode_Sub: {
+			MachineOperandNode* node = arenaPushStruct(arena, MachineOperandNode);
+			node->operand = instr->operands[0];
+			push(&result, node);
+			break;
+		}
+		default:
+			break;
+	}
+	return result;
+}
+
+/////////////////////////////////////////
+// Liveness
+u64 livenessVarToBit(Liveness* liveness, String name) {
+	KeyValuePair* pair = hashmapSearch(&liveness->varToNum, name);
+	assert(pair != NULL);
+	u64 result = 1 << pair->u64Value;
+	return result;
+}
+
+void livenessNot(LivenessPiece* piece, u64 bits) {
+	piece->bits = piece->bits & (~bits);
+}
+
+void livenessNot(Liveness* liveness, LivenessPiece* piece, MachineOperand operand) {
+	if (operand.kind == MachineOperand_Var) {
+		u64 bit = livenessVarToBit(liveness, operand.var);
+		livenessNot(piece, bit);
+	}
+}
+
+void livenessOr(LivenessPiece* piece, u64 bits) {
+	piece->bits = piece->bits | bits;
+}
+
+void livenessAddIfVar(Liveness* liveness, LivenessPiece* piece, MachineOperand operand) {
+	if (operand.kind == MachineOperand_Var) {
+		u64 bit = livenessVarToBit(liveness, operand.var);
+		livenessOr(piece, bit);
+	}
+}
+
+void livenessAddAllReadVars(Liveness* liveness, LivenessPiece* piece, Instruction* instr) {
+	switch (instr->opcode) {
+		case Opcode_Mov:
+			livenessAddIfVar(liveness, piece, instr->operands[1]);
+			break;
+		case Opcode_Add:
+		case Opcode_Sub:
+			livenessAddIfVar(liveness, piece, instr->operands[1]);
+			break;
+		default:
+			break;
+	}
+}
+
+Liveness computeLiveness(Arena* arena, MachineFunction* func) {
+	Liveness result = {};
+	result.varToNum = hashmapCreate(arena, 1024);
+	result.varCount = 0;
+	u32 instructionCount = 0;
+
+	// Initialize mapping from variables to its sequence number.
+	for (Param* param = func->params.first; param != NULL; param = param->next) {
+		KeyValuePair* pair = hashmapSearch(&result.varToNum, param->name);
+		if (pair == NULL) {
+			hashmapAdd(arena, &result.varToNum, param->name, result.varCount);
+			result.varCount++;
+		}
+	}
+	for (Instruction* instr = func->instructions.first; instr != NULL; instr = instr->next) {
+		instr->index = instructionCount;
+		instructionCount++;
+		for (u32 operandIdx = 0; operandIdx < instr->operandCount; operandIdx++) {
+			if (instr->operands[operandIdx].kind == MachineOperand_Var) {
+				KeyValuePair* pair = hashmapSearch(&result.varToNum, instr->operands[operandIdx].var);
+				if (pair == NULL) {
+					hashmapAdd(arena, &result.varToNum, instr->operands[operandIdx].var, result.varCount);
+					result.varCount++;
+				}
+			}
+		}
+	}
+
+	result.vars = arenaPushArray(arena, String, result.varCount);
+	for (u32 bucketIdx = 0; bucketIdx < result.varToNum.cap; bucketIdx++) {
+		for (HashmapNode* node = result.varToNum.buckets[bucketIdx].first; node != NULL; node = node->next) {
+			result.vars[node->pair.u64Value] = node->pair.key;
+		}
+	}
+
+	#if 1
+	printf("Func %s\n", func->name.data);
+	for (u32 bucketIdx = 0; bucketIdx < result.varToNum.cap; bucketIdx++) {
+		for (HashmapNode* node = result.varToNum.buckets[bucketIdx].first; node != NULL; node = node->next) {
+			printf("  [%s] = %llu\n", node->pair.key.data, node->pair.u64Value);
+		}
+	}
+	#endif
+
+	result.pieces = arenaPushArray(arena, LivenessPiece, instructionCount);
+	result.liveBefore = arenaPushArray(arena, LivenessPiece, instructionCount);
+	result.liveAfter = arenaPushArray(arena, LivenessPiece, instructionCount);
+
+	// The algorithm starts from the last instruction.
+	// Let's try to compute the liveBefore set.
+	for (Instruction* instr = func->instructions.last; instr != NULL; instr = instr->prev) {
+		LivenessPiece piece = {};
+		if (instr != func->instructions.last) {
+			piece = result.liveBefore[instr->index + 1];
+		}
+		MachineOperand written[3];
+		u32 numWritten = 0;
+		MachineOperand readden[3];
+		u32 numReadden = 0;
+		// TODO: add all affected opcodes.
+		if (instr->opcode == Opcode_Mov) {
+			written[0] = instr->operands[0];
+			numWritten = 1;
+			readden[0] = instr->operands[1];
+			numReadden = 1;
+
+			#if 0
+			if (instr->operands[0].kind == MachineOperand_Var) {
+				u64 bit = livenessVarToBit(&result, instr->operands[0].var);
+				livenessNot(&piece, bit);
+			}
+			#endif
+		} else if (instr->opcode == Opcode_Add || instr->opcode == Opcode_Sub) {
+			written[0] = instr->operands[0];
+			numWritten = 1;
+			readden[0] = instr->operands[0];
+			readden[1] = instr->operands[1];
+			numReadden = 2;
+		}
+		for (u32 i = 0; i < numWritten; i++) {
+			livenessNot(&result, &piece, written[i]);
+		}
+		for (u32 i = 0; i < numReadden; i++) {
+			livenessAddIfVar(&result, &piece, readden[i]);
+		}
+		result.liveBefore[instr->index] = piece;
+	}
+
+	// Fill live-after from live-before.
+	for (Instruction* instr = func->instructions.first; instr != NULL && instr != func->instructions.last; instr = instr->next) {
+		result.liveAfter[instr->index] = result.liveBefore[instr->index + 1];
+	}
+
+	#if 1
+	printf("== Live-After set ==\n");
+	for (Instruction* instr = func->instructions.first; instr != NULL; instr = instr->next) {
+		if (instr->opcode == Opcode_Label) {
+			printf("(label)\n");
+		} else {
+			printf("%d]", instr->index);
+			writeMachineInstruction(stdout, instr);
+			printf("{");
+			LivenessPiece piece = result.liveAfter[instr->index];
+			for (u64 bit = 0; bit < 64; bit++) {
+				if (piece.bits & (1ULL << bit)) {
+					printf("%s ", result.vars[bit].data);
+				}
+			}
+			printf("}\n");
+		}
+	}
+	#endif
+
+        InterferenceGraph* ifgraph = buildInterferenceGraph(arena, func, &result);
+		regallocColorGraph(arena, ifgraph);
+
+	return result;
+}
+
+LivenessIterator livenessIteratorCreate(MachineFunction* func, Liveness* liveness, LivenessPiece piece) {
+	LivenessIterator result = {
+		.bit = 0,
+		.bits = piece.bits,
+		.func = func,
+		.vars = liveness->vars,
+	};
+	return result;
+}
+
+bool livenessOperandAvailable(LivenessIterator* iter) {
+	bool result = false;
+	if (iter->bit >= 64) {
+		result = false;
+	} else {
+		if (iter->bits & (1ULL << iter->bit)) {
+			result = true;
+		} else {
+			while (iter->bit < 64) {
+				if (iter->bits & (1ULL << iter->bit)) {
+					result = true;
+					break;
+				}
+				iter->bit++;
+			}
+		}
+	}
+	return result;
+}
+
+MachineOperand livenessNextOperand(LivenessIterator* iter) {
+	MachineOperand result;
+	if (iter->bit >= 64) {
+		assert(false);
+	}
+	if (iter->bits & (1ULL << iter->bit)) {
+		result.kind = MachineOperand_Var; // TODO: cover registers, too.
+		result.var = iter->vars[iter->bit];
+		iter->bit++;
+	} else {
+		assert(false);
+	}
+	return result;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+// Interference graph
+
+/** Search a node for a given operand, or create a new if arena is not null and the node does not exist. */
+InterferenceGraphNode* interferenceSearchOrCreate(Arena* arena, InterferenceGraph* graph, MachineOperand operand) {
+	InterferenceGraphNode* result = NULL;
+	u64 hash = machineOperandHashcode(operand);
+	u64 slotIndex = hash % graph->cap;
+	SingleList<InterferenceGraphNode>* bucket = graph->buckets + slotIndex;
+	for (InterferenceGraphNode* node = bucket->first; node != NULL; node = node->next) {
+		if (machineOperandEqual(node->operand, operand)) {
+			result = node;
+			break;
+		}
+	}
+	if (arena != NULL && result == NULL) {
+		result = arenaPushStruct(arena, InterferenceGraphNode);
+		result->operand = operand;
+		push(bucket, result);
+	}
+	return result;
+}
+
+bool interferenceLinkExists(InterferenceGraphNode* node1, InterferenceGraphNode* node2) {
+	bool result = false;
+	for (InterferenceGraphLink* link = node1->links.first; link != NULL; link = link->next) {
+		if (machineOperandEqual(link->node->operand, node2->operand)) {
+			result = true;
+			break;
+		}
+	}
+	return result;
+}
+
+void interferenceAddEdge(Arena* arena, InterferenceGraph* graph, MachineOperand operand1, MachineOperand operand2) {
+	InterferenceGraphNode* node1 = interferenceSearchOrCreate(arena, graph, operand1);
+	assert(node1 != NULL);
+	InterferenceGraphNode* node2 = interferenceSearchOrCreate(arena, graph, operand2);
+	assert(node2 != NULL);
+	if (!interferenceLinkExists(node1, node2)) {
+		#if 1
+		printf("add link ");
+		writeOperand(stdout, node1->operand);
+		printf(" ");
+		writeOperand(stdout, node2->operand);
+		printf("\n");
+		#endif
+		InterferenceGraphLink* link1 = arenaPushStruct(arena, InterferenceGraphLink);
+		link1->node = node2;
+		push(&node1->links, link1);
+		InterferenceGraphLink* link2 = arenaPushStruct(arena, InterferenceGraphLink);
+		link2->node = node1;
+		push(&node2->links, link2);
+		arena = 0;
+	}
+}
+
+bool interferenceIsConnected(InterferenceGraph* graph, MachineOperand operand1, MachineOperand operand2) {
+    InterferenceGraphNode* node1 = interferenceSearchOrCreate(NULL, graph, operand1);
+    assert(node1 != NULL);
+    bool result = false;
+    for (InterferenceGraphLink* link = node1->links.first; link != NULL; link = link->next) {
+        if (machineOperandEqual(link->node->operand, operand2)) {
+            result = true;
+            break;
+        }
+    }
+    return result;
+}
+
+MachineOperandList interferenceGetConnected(Arena* arena, InterferenceGraph* graph, MachineOperand operand) {
+	MachineOperandList result = {};
+	InterferenceGraphNode* node = interferenceSearchOrCreate(NULL, graph, operand);
+	if (node != NULL) {
+		for (InterferenceGraphLink* link = node->links.first; link != NULL; link = link->next) {
+			MachineOperandNode* mnode = arenaPushStruct(arena, MachineOperandNode);
+			mnode->operand = link->node->operand;
+			push(&result, mnode);
+		}
+	}
+	return result;
+}
+
+InterferenceGraph* buildInterferenceGraph(Arena* arena, MachineFunction* func, Liveness* liveness) {
+	InterferenceGraph* graph = arenaPushStruct(arena, InterferenceGraph);
+	graph->cap = 1024;
+	graph->buckets = arenaPushArray(arena, SingleList<InterferenceGraphNode>, graph->cap);
+
+	#if 0
+	MachineOperand operand1 = {
+	.kind = MachineOperand_Var,
+	.var = stringLit("a")
+	};
+	MachineOperand operand2 = {
+	.kind = MachineOperand_Var,
+	.var = stringLit("b")
+	};
+	interferenceAddEdge(arena, graph, operand1, operand2);
+	bool result = interferenceIsConnected(graph, operand1, operand2);
+	#endif
+
+	// Next we need to build the interference graph from the liveness information.
+	for (Instruction* instr = func->instructions.first; instr != NULL; instr = instr->next) {
+		#if 1
+		writeMachineInstruction(stdout, instr);
+		#endif
+	    if (instr->opcode == Opcode_Mov) {
+			LivenessIterator iter = livenessIteratorCreate(func, liveness, liveness->liveAfter[instr->index]);
+			while (livenessOperandAvailable(&iter)) {
+			    MachineOperand operand = livenessNextOperand(&iter);
+				if (!machineOperandEqual(operand, instr->operands[0]) && !machineOperandEqual(operand, instr->operands[1])) {
+					interferenceAddEdge(arena, graph, operand, instr->operands[0]);
+				}
+			}
+		} else {
+			TemproraryMemory scratch = beginScratchArena();
+			MachineOperandList written = getWrittenOperands(scratch.arena, instr);
+			LivenessIterator iter = livenessIteratorCreate(func, liveness, liveness->liveAfter[instr->index]);
+			while (livenessOperandAvailable(&iter)) {
+			    MachineOperand operand = livenessNextOperand(&iter);
+				for (MachineOperandNode* node = written.first; node != NULL; node = node->next) {
+					if (!machineOperandEqual(operand, node->operand)) {
+						interferenceAddEdge(arena, graph, operand, node->operand);
+					}
+				}
+			}
+			endScratchArena(scratch);
+		}
+	}
+
+	// How to check that it produces correct graph?
+	// It should produce it right. Right?
+
+
+	return graph;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+// Regiter allocation
+
+struct GraphColoringData {
+};
+
+struct ColorNode {
+	Color value;
+	ColorNode* next;
+};
+
+struct ColorList {
+	SingleList<ColorNode> list;
+	u64 count;
+};
+
+void regallocAssignColor(Arena* arena, GraphColoring* coloring, MachineOperand operand, Color color) {
+	GraphColoringEntry entry = {
+		.color = color,
+		.assigned = true,
+	};
+	operandMapAdd(arena, &coloring->map, operand, entry);
+}
+
+bool regallocIsColorAssigned(GraphColoring* coloring, MachineOperand operand) {
+	MachineOperandMapNode<GraphColoringEntry>* node = operandMapSearch(&coloring->map, operand);
+	bool result = node != NULL;
+	return result;
+}
+
+u64 regallocColorsCount(MachineOperandMap<ColorList>* colors, MachineOperand operand) {
+	MachineOperandMapNode<ColorList>* node = operandMapSearch(colors, operand);
+	assert(node != NULL);
+	return node->value.count;
+}
+
+const Color COLORED_REGS_COUNT_LIMITER = 10;
+
+GraphColoring* regallocColorGraph(Arena* arena, InterferenceGraph* graph) {
+	// What data do we need?
+	// Mapping from location (var or reg) -> its color and list of excluded (saturated) values
+	MachineOperandMap<ColorList> colors = operandMapCreate<ColorList>(arena, 1024);
+	// First, we need to assign numbers to registers.
+	GraphColoring* result = arenaPushStruct(arena, GraphColoring);
+	result->map = operandMapCreate<GraphColoringEntry>(arena, 1024);
+
+	// Assignable registers.
+	result->colorToReg[0] = Reg_Rdi;
+	result->colorToReg[1] = Reg_Rsi;
+	result->colorToReg[2] = Reg_R8;
+	result->colorToReg[3] = Reg_R9;
+	result->colorToReg[4] = Reg_Rdx;
+	result->colorToReg[5] = Reg_Rcx;
+	result->colorToReg[6] = Reg_R10;
+	result->colorToReg[7] = Reg_Rbx;
+	result->colorToReg[8] = Reg_R12;
+	result->colorToReg[9] = Reg_R13;
+	Color coloredRegsCount = COLORED_REGS_COUNT_LIMITER;
+	for (Color color = 0; color < coloredRegsCount; color++) {
+		regallocAssignColor(arena, result, createRegOperand(result->colorToReg[color]), color);
+	}
+
+	// Banned registers.
+	regallocAssignColor(arena, result, createRegOperand(Reg_Rax), -1);
+	regallocAssignColor(arena, result, createRegOperand(Reg_Rsp), -2);
+	regallocAssignColor(arena, result, createRegOperand(Reg_Rbp), -3);
+	regallocAssignColor(arena, result, createRegOperand(Reg_R11), -4);
+	regallocAssignColor(arena, result, createRegOperand(Reg_R15), -5);
+
+	Color maxAssignedColor = coloredRegsCount - 1;
+	while (true) {
+		MachineOperandMapNode<ColorList>* cnode = NULL;
+		u64 maxColorsCount = 0;
+
+		// Find first unassigned color with max banned colors.
+		for (u64 index = 0; index < graph->cap; index++) {
+			for (InterferenceGraphNode* inode = graph->buckets[index].first; inode != NULL; inode = inode->next) {
+				if (!regallocIsColorAssigned(result, inode->operand)) {
+					MachineOperandMapNode<ColorList>* cnode2 = operandMapSearch(&colors, inode->operand);
+					if (cnode2 != NULL) {
+						u64 colorsCount = cnode2->value.count;
+						if (maxColorsCount < colorsCount) {
+							maxColorsCount = colorsCount;
+							cnode = cnode2;
+						}
+					} else {
+						ColorList list = {};
+						MachineOperandMapNode<ColorList>* cnode2 = operandMapAdd(arena, &colors, inode->operand, list);
+						if (maxColorsCount == 0) {
+							cnode = cnode2;
+						}
+					}
+				}
+			}
+		}
+
+		if (cnode == NULL) {
+			// We are done with coloring.
+			break;
+		}
+
+		// Find appropriate color, assign it to the current node, and propagate it to the neighbours.
+		const Color MAX_COLOR = 2048;
+		for (Color color = 0; color < MAX_COLOR; color++) {
+			bool exist = false;
+			for (ColorNode* colorNode = cnode->value.list.first; colorNode != NULL; colorNode = colorNode->next) {
+				if (color == colorNode->value) {
+					exist = true;
+					break;
+				}
+			}
+			if (!exist) {
+				regallocAssignColor(arena, result, cnode->operand, color);
+				if (color >= maxAssignedColor) {
+					maxAssignedColor = color;
+				}
+				TemproraryMemory scratch = beginScratchArena();
+				MachineOperandList connected = interferenceGetConnected(scratch.arena, graph, cnode->operand);
+				for (MachineOperandNode* opNode = connected.first; opNode != NULL; opNode = opNode->next) {
+					MachineOperandMapNode<ColorList>* mopNode = operandMapSearch(&colors, opNode->operand);
+					assert(mopNode != NULL);
+					ColorNode* colorNode = arenaPushStruct(arena, ColorNode);
+					colorNode->value = color;
+					push(&mopNode->value.list, colorNode);
+					mopNode->value.count++;
+				}
+				endScratchArena(scratch);
+				break;
+			}
+		}
+	}
+
+	assert(maxAssignedColor >= 0);
+
+	// Create mapping color -> reg or location;
+	result->colorToRegOrLoc = arenaPushArray(arena, RegOrSlot, maxAssignedColor);
+	result->maxColorInclusive = maxAssignedColor;
+	u64 nextSlot = 0;
+	result->maxSlotInclusive = nextSlot;
+	for (Color color = 0; color <= result->maxColorInclusive; color++) {
+		if (color < coloredRegsCount) {
+			result->colorToRegOrLoc[color].isReg = true;
+			result->colorToRegOrLoc[color].reg = result->colorToReg[color];
+		} else {
+			result->colorToRegOrLoc[color].isReg = false;
+			result->colorToRegOrLoc[color].slot = nextSlot;
+			result->maxSlotInclusive = nextSlot;
+			nextSlot++;
+		}
+	}
+
+	for (u64 index = 0; index < result->map.cap; index++) {
+		for (MachineOperandMapNode<GraphColoringEntry>* node = result->map.buckets[index].first; node != NULL; node = node->next) {
+			if (node->value.color >= 0) {
+				node->value.regOrSlot = result->colorToRegOrLoc[node->value.color];
+			}
+		}
+	}
+
+	for (u64 index = 0; index < result->map.cap; index++) {
+		for (MachineOperandMapNode<GraphColoringEntry>* node = result->map.buckets[index].first; node != NULL; node = node->next) {
+			if (node->operand.kind == MachineOperand_Reg) {
+				continue;
+			}
+			printf("--\n");
+			writeOperand(stdout, node->operand);
+			//printf(": %d\n", node->value.color);
+			printf(": %d ", node->value.color);
+			if (node->value.regOrSlot.isReg) {
+				printf("reg %s\n", getRegString(node->value.regOrSlot.reg));
+			} else {
+				printf("slot %d\n", node->value.regOrSlot.slot);
+			}
+		}
+	}
+
+	return result;
+}
+
+GraphColoring* regallocAllocate(Arena* arena, MachineFunction* func) {
+	Liveness liveness = computeLiveness(arena, func);
+	InterferenceGraph* graph = buildInterferenceGraph(arena, func, &liveness);
+	GraphColoring* result = regallocColorGraph(arena, graph);
+	return result;
+}
+

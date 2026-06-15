@@ -19,6 +19,7 @@ if ($clean) {
     Remove-Item -Force $treeSitterLib
 }
 
+#$commonCompilerArgs = @("-g", "-O2", "-Wno-writable-strings")
 $commonCompilerArgs = @("-g", "-Wno-writable-strings")
 #$commonCompilerArgs = @("-Og", "-g")
 

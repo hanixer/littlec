@@ -141,7 +141,6 @@ void endTemporaryMemory(TemproraryMemory temp) {
 }
 
 TemproraryMemory beginScratchArena();
-
 #define endScratchArena(temp) endTemporaryMemory(temp)
 
 void copyString(const char* source, char* destination, u64 count) {

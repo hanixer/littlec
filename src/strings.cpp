@@ -95,6 +95,14 @@ String stringSub(String string, u64 start, u64 end) {
 	return result;
 }
 
+u64 stringHashcode(String s) {
+	u64 result = 0;
+	for (u64 i = 0; i < s.size; i++) {
+		result = (result * 31) + s.data[i];
+	}
+	return result;
+}
+
 i32 parseI32(String s) {
 	i32 sign = 1;
 	char* firstDigit = s.data;

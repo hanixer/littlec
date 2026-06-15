@@ -140,7 +140,7 @@ Type* getOperandType(Arena* arena, FuncDef* func, Operand expr) {
 	if (expr.kind == Operand_Variable || expr.kind == Operand_TemporaryVar) {
 		KeyValuePair* pair = hashmapSearch(&func->varTypeMap, expr.varName);
 		if (pair != 0) {
-			result = (Type*)pair->value;
+			result = (Type*)pair->ptrValue;
 		}
 	} else if (expr.kind == Operand_IntLiteral) {
 		result = createIntType(arena);
@@ -560,7 +560,7 @@ void printTypeMap(Arena* arena, FuncDef* func) {
 		HashmapBucket* bucket = func->varTypeMap.buckets + i;
 		for (HashmapNode* node = bucket->first; node != 0; node = node->next) {
 			String key = stringCopy(temp.arena, node->pair.key);
-			Type* type = (Type*)node->pair.value;
+			Type* type = (Type*)node->pair.ptrValue;
 			printf("%s %s\n", key.data, (type == 0 ? "null" : (type->kind == Type_Pointer ? "pointer" : "int")));
 		}
 	}
@@ -1486,7 +1486,7 @@ void dumpVarsMap(VarSlots varSlots) {
 		HashmapBucket* bucket = map->buckets + i;
 		for (HashmapNode* node = bucket->first; node != 0; node = node->next) {
 			String key = node->pair.key;
-			VarSlot* slot = (VarSlot*)node->pair.value;
+			VarSlot* slot = (VarSlot*)node->pair.ptrValue;
 			char* str = stringToCString(temp.arena, key);
 			printf("Variable: %s\n", str);
 		}
@@ -1529,7 +1529,7 @@ void addSlot(Arena* arena, FuncDef* func, VarSlots* slots, Operand var, VarSlotK
 	slot->var = var;
 	KeyValuePair* pair = hashmapSearch(&func->varTypeMap, var.varName);
 	if (pair != 0) {
-		Type* type = (Type*)pair->value;
+		Type* type = (Type*)pair->ptrValue;
 		assert(type != 0);
 		SizeAlignment sizeAlign = getSizeAndAlignmentForType(type);
 		u32 size = sizeAlign.size;
@@ -1656,7 +1656,7 @@ SizeAndOffset getRspOffsetAndSizeForVar(VarSlots varSlots, Operand var, bool arr
 	SizeAndOffset result = {};
 	KeyValuePair* pair = hashmapSearch(&varSlots.varsMap, var.varName);
 	if (pair != 0) {
-		VarSlot* slot = (VarSlot*)pair->value;
+		VarSlot* slot = (VarSlot*)pair->ptrValue;
 		if (slot->kind == VarSlot_StackParam) {
 			// byteInFrame gives the offset to the return address.
 			// 5 = (1 for return address) + (4 for register parameter slots)
@@ -1686,7 +1686,7 @@ u32 getRspOffsetForVar(VarSlots varSlots, Operand var, bool arrayAsPointer) {
 	u32 result = 0;
 	KeyValuePair* pair = hashmapSearch(&varSlots.varsMap, var.varName);
 	if (pair != 0) {
-		VarSlot* slot = (VarSlot*)pair->value;
+		VarSlot* slot = (VarSlot*)pair->ptrValue;
 		if (slot->kind == VarSlot_StackParam) {
 			// byteInFrame gives the offset to the return address.
 			// 5 = (1 for return address) + (4 for register parameter slots)
@@ -1704,47 +1704,6 @@ u32 getRspOffsetForVar(VarSlots varSlots, Operand var, bool arrayAsPointer) {
 		assert(false); // Var has not been found
 	}
 	return result;
-}
-
-char* getRegString(Reg reg) {
-	switch (reg) {
-		case Reg_Rax:
-			return "rax";
-		case Reg_Eax:
-			return "eax";
-		case Reg_Al:
-			return "al";
-		case Reg_Rcx:
-			return "rcx";
-		case Reg_Ecx:
-			return "ecx";
-		case Reg_Cl:
-			return "cl";
-		case Reg_Rdx:
-			return "rdx";
-		case Reg_Edx:
-			return "edx";
-		case Reg_Dl:
-			return "dl";
-		case Reg_R8:
-			return "r8";
-		case Reg_R8d:
-			return "r8d";
-		case Reg_R8b:
-			return "r8b";
-		case Reg_R9:
-			return "r9";
-		case Reg_R9d:
-			return "r9d";
-		case Reg_R9b:
-			return "r9b";
-		case Reg_Rsp:
-			return "rsp";
-		default:
-			fprintf(stderr, "Cannot get string for reg %d\n", reg);
-			assert(false);
-			return "wrongReg";
-	}
 }
 
 char* getWordStringFromSize(u64 size) {
@@ -1770,7 +1729,7 @@ void writeOperand(FILE* out, Operand operand, VarSlots varSlots, bool newLine) {
 		assert(operand.kind == Operand_Variable || operand.kind == Operand_TemporaryVar);
 		KeyValuePair* pair = hashmapSearch(&varSlots.varsMap, operand.varName);
 		if (pair != 0) {
-			VarSlot* slot = (VarSlot*)pair->value;
+			VarSlot* slot = (VarSlot*)pair->ptrValue;
 			assert(slot != 0);
 			char* wordStr = getWordStringFromSize(slot->size);
 			u32 offset = getRspOffsetForVar(varSlots, slot);
@@ -1886,7 +1845,7 @@ void passRegArgument(FILE* out, VarSlots varSlots, Reg reg, CallArg* arg) {
 	} else {
 		KeyValuePair* pair = hashmapSearch(&varSlots.varsMap, arg->arg.varName);
 		if (pair != 0) {
-			VarSlot* slot = (VarSlot*)pair->value;
+			VarSlot* slot = (VarSlot*)pair->ptrValue;
 			u32 offset = getRspOffsetForVar(varSlots, slot);
 			if (slot->type->kind == Type_Array) {
 				fprintf(out, "\tlea\t%s, qword ptr [rsp + %u]\n", getRegString(reg), offset);
@@ -1907,7 +1866,7 @@ void passStackArgument(FILE* out, VarSlots varSlots, CallArg* arg, u32 slotIndex
 	if (isVarOperand(arg->arg)) {
 		KeyValuePair* pair = hashmapSearch(&varSlots.varsMap, arg->arg.varName);
 		if (pair != 0) {
-			VarSlot* slot = (VarSlot*)pair->value;
+			VarSlot* slot = (VarSlot*)pair->ptrValue;
 			u32 offset = getRspOffsetForVar(varSlots, slot);
 			u32 argSize;
 			const char* wordStr;
@@ -1963,7 +1922,7 @@ VarSlot* getVarSlot(VarSlots varSlots, Operand var) {
 	KeyValuePair* pair = hashmapSearch(&varSlots.varsMap, var.varName);
 	VarSlot* result = 0;
 	if (pair != 0) {
-		result = (VarSlot*)pair->value;
+		result = (VarSlot*)pair->ptrValue;
 	}
 	return result;
 }
@@ -2019,7 +1978,7 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 				if (isVarOperand(stmt->assign.operands[0])) {
 					KeyValuePair* pair = hashmapSearch(&varSlots.varsMap, stmt->assign.operands[0].varName);
 					assert(pair != 0);
-					VarSlot* rightSlot = (VarSlot*)pair->value;
+					VarSlot* rightSlot = (VarSlot*)pair->ptrValue;
 					u32 offset = getRspOffsetForVar(varSlots, rightSlot);
 					if (rightSlot->type->kind == Type_Array) {
 						fprintf(out, "\tlea\trax, qword ptr [rsp + %u]\n", offset);
@@ -2198,7 +2157,7 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 			assert(isVarOperand(stmt->loadArr.dest));
 			KeyValuePair* pair = hashmapSearch(&varSlots.varsMap, stmt->loadArr.base.varName);
 			assert(pair != 0);
-			VarSlot* baseSlot = (VarSlot*)pair->value;
+			VarSlot* baseSlot = (VarSlot*)pair->ptrValue;
 			u32 baseOffset = getRspOffsetForVar(varSlots, baseSlot);
 			const char* regStr = getRegString(lowerRegSizeIfNeeded(stmt->size, Reg_Rax));
 			const char* wordStr = getWordStringFromSize(stmt->size);
@@ -2255,7 +2214,7 @@ void writeFuncBody(Arena* arena, FILE* out, FuncDef* func) {
 			assert(isVarOperand(stmt->storeArr.base));
 			KeyValuePair* pair = hashmapSearch(&varSlots.varsMap, stmt->storeArr.base.varName);
 			assert(pair != 0);
-			VarSlot* baseSlot = (VarSlot*)pair->value;
+			VarSlot* baseSlot = (VarSlot*)pair->ptrValue;
 			if (baseSlot->type->kind == Type_Array) {
 				SizeAndOffset arrOff = getRspOffsetAndSizeForVar(varSlots, stmt->storeArr.base, false);
 				if (stmt->storeArr.value.kind == Operand_IntLiteral) {
@@ -2616,7 +2575,7 @@ void writeAssignmentDebug(Arena* arena, FILE* out, FuncDef* func, Stmt* stmt) {
 	if (dest.kind == Operand_TemporaryVar) {
 		KeyValuePair* pair = hashmapSearch(&func->varTypeMap, dest.varName);
 		if (pair != 0) {
-			Type* type = (Type*)pair->value;
+			Type* type = (Type*)pair->ptrValue;
 			writeTypeDebug(out, type, true);
 		} else {
 			writeTypeDebug(out, 0, true);
@@ -2641,7 +2600,7 @@ void writeStmtsDebug(Arena* arena, SingleList<FuncDef> funcDefs, String filePath
 			String varName = stringCopy(arena, var->name);
 			fprintf(out, "var %s", varName.data);
 			KeyValuePair* pair = hashmapSearch(&func->varTypeMap, varName);
-			writeTypeDebug(out, (pair == 0 ? 0 : (Type*)pair->value), true);
+			writeTypeDebug(out, (pair == 0 ? 0 : (Type*)pair->ptrValue), true);
 		}
 		for (Stmt* stmt = func->body.stmts.first; stmt != 0; stmt = stmt->next) {
 			switch (stmt->kind) {
@@ -2704,7 +2663,7 @@ void writeStmtsDebug(Arena* arena, SingleList<FuncDef> funcDefs, String filePath
 					writeSizeDebug(out, stmt);
 					if (stmt->call.dest.kind == Operand_TemporaryVar) {
 						KeyValuePair* pair = hashmapSearch(&func->varTypeMap, stmt->call.dest.varName);
-						writeTypeDebug(out, (pair == 0 ? 0 : (Type*)pair->value), true);
+						writeTypeDebug(out, (pair == 0 ? 0 : (Type*)pair->ptrValue), true);
 					} else {
 						fprintf(out, "\n");
 					}
@@ -2874,7 +2833,8 @@ int main(int argc, char** argv) {
 	convertIRProgramToMachineProgram(&arena, &visitData.funcDefs, &machineProgram);
 	writeMachineProgram(debugAsmFile, &machineProgram);
 	for (MachineFunction* func = machineProgram.functions.first; func != NULL; func = func->next) {
-		exposeStackLocations(&arena, func);
+		//exposeStackLocations(&arena, func);
+		allocateRegistersAndSlots(&arena, func);
 	}
 	for (MachineFunction* func = machineProgram.functions.first; func != NULL; func = func->next) {
 		fixupInstructions(&arena, func);

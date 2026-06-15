@@ -6,7 +6,10 @@
 
 struct KeyValuePair {
 	String key;
-	void* value;
+	union {
+		void* ptrValue;
+		u64 u64Value;
+	};
 };
 
 struct HashmapNode {
@@ -23,6 +26,7 @@ struct Hashmap {
 
 Hashmap hashmapCreate(Arena* arena, u64 cap);
 void hashmapAdd(Arena* arena, Hashmap* map, String key, void* value);
+void hashmapAdd(Arena* arena, Hashmap* map, String key, u64 value);
 KeyValuePair* hashmapSearch(Hashmap* map, String key);
 
 #endif
